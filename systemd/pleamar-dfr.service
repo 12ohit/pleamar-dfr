@@ -1,0 +1,14 @@
+[Unit]
+Description=Pleamar Touch Bar User Session Renderer
+Documentation=https://github.com/pleamar-dfr/pleamar-dfr
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/pleamar-dfr
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

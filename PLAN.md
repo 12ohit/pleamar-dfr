@@ -58,12 +58,12 @@ This plan is broken into small, self-contained **Milestones (M0–M7)** designed
 
 ### M4 — Privilege Split & User-Session IPC (`pleamar-dfrd` + `pleamar-dfr-session`)
 **Goal:** Separate root/udev hardware access from user-session widgets and configs.
-- [ ] **M4.1:** Define a lightweight Unix-socket IPC protocol between:
+- [x] **M4.1:** Define a lightweight Unix-socket IPC protocol between:
   - **Hardware bridge (`pleamar-dfrd`):** holds DRM master, `evdev`, `backlight`, `uinput`; accepts frames/brightness commands and streams touch/power events.
   - **User-session agent (`pleamar-dfr`):** runs in the user’s desktop session (`systemd --user`), parses `~/.config/pleamar-dfr/*.plm`, runs Luau + `wgpu`, and sends frames.
-- [ ] **M4.2:** Fallback behavior: when no user session is connected (e.g., TTY or display manager login screen), `pleamar-dfrd` renders a built-in minimal default `.plm` strip (Esc + Fn + brightness/volume).
-- [ ] **M4.3:** Provide `udev` rules and `systemd` system + user unit files.
-- [ ] **M4.4:** **OLED Pixel Shift & Burn-In Protection:** Add configurable periodic pixel shifting (`enable_pixel_shift`, orbital `±1..2 px` offset with OLED-black border fill and inverse touch compensation) in `pleamar-dfr-hal` / `pleamar-dfrd`, plus wire `OledPowerManager` (idle dim/blank + wake on activity) into `pleamar-dfrd` so both user `.plm` scenes and the TTY fallback strip are protected.
+- [x] **M4.2:** Fallback behavior: when no user session is connected (e.g., TTY or display manager login screen), `pleamar-dfrd` renders a built-in minimal default `.plm` strip (Esc + Fn + brightness/volume).
+- [x] **M4.3:** Provide `udev` rules and `systemd` system + user unit files.
+- [x] **M4.4:** **OLED Pixel Shift & Burn-In Protection:** Add configurable periodic pixel shifting (`enable_pixel_shift`, orbital `±1..2 px` offset with OLED-black border fill and inverse touch compensation) in `pleamar-dfr-hal` / `pleamar-dfrd`, plus wire `OledPowerManager` (idle dim/blank + wake on activity) into `pleamar-dfrd` so both user `.plm` scenes and the TTY fallback strip are protected.
 - **Gate:** User edits `~/.config/pleamar-dfr/` unprivileged and sees live updates on the Touch Bar; login screen/TTY still shows fallback strip; pixel shift & idle dim/blank verified by unit tests.
 
 ### M5 — Desktop Integrations & Built-in Kado Touch Bar Theme

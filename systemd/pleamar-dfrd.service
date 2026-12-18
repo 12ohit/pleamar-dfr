@@ -1,0 +1,23 @@
+[Unit]
+Description=Pleamar Touch Bar Hardware Bridge Daemon
+Documentation=https://github.com/pleamar-dfr/pleamar-dfr
+After=systemd-udevd.service local-fs.target
+Wants=systemd-udevd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/pleamar-dfrd --socket /run/pleamar-dfr/dfrd.sock --socket-mode 0666
+RuntimeDirectory=pleamar-dfr
+RuntimeDirectoryMode=0755
+Restart=on-failure
+RestartSec=2
+
+# Minimal privilege hardening compatible with DRM master, /dev/input, /dev/uinput, and /sys/class/backlight
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/dev/dri /dev/input /dev/uinput /sys/class/backlight /run/pleamar-dfr
+
+[Install]
+WantedBy=multi-user.target

@@ -2253,6 +2253,11 @@ dependencies = [
 [[package]]
 name = "pleamar-dfr"
 version = "0.1.0"
+dependencies = [
+ "pleamar-dfr-hal",
+ "pleamar-dfr-ipc",
+ "pleamar-dfr-render",
+]
 
 [[package]]
 name = "pleamar-dfr-hal"
@@ -2269,6 +2274,9 @@ dependencies = [
 [[package]]
 name = "pleamar-dfr-ipc"
 version = "0.1.0"
+dependencies = [
+ "pleamar-dfr-hal",
+]
 
 [[package]]
 name = "pleamar-dfr-render"
@@ -2281,6 +2289,12 @@ dependencies = [
 [[package]]
 name = "pleamar-dfrd"
 version = "0.1.0"
+dependencies = [
+ "libc",
+ "pleamar-dfr-hal",
+ "pleamar-dfr-hw",
+ "pleamar-dfr-ipc",
+]
 
 [[package]]
 name = "png"

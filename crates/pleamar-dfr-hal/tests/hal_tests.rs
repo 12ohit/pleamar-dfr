@@ -1,11 +1,12 @@
 use pleamar_dfr_hal::png::encode_rgba_png;
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyAction, KeyCode,
-    KeyEmitter, LoggedKeyEvent, Orientation, PixelFormat, SimulatorBackend, SimulatorConfig,
-    TouchInputBackend, TouchPhase, convert_pixel, map_logical_to_physical_norm,
-    map_physical_to_logical, map_physical_to_logical_norm, render_kado_test_strip, transform_frame,
-    transform_frame_to_vec,
+    KeyEmitter, LoggedKeyEvent, Orientation, PixelFormat, PixelShiftConfig, PixelShiftManager,
+    SimulatorBackend, SimulatorConfig, TouchInputBackend, TouchPhase, apply_pixel_shift,
+    convert_pixel, map_logical_to_physical_norm, map_physical_to_logical,
+    map_physical_to_logical_norm, render_kado_test_strip, transform_frame, transform_frame_to_vec,
 };
+use std::time::{Duration, Instant};
 
 fn sample_4x2_rgba() -> Vec<u8> {
     // Row 0: p0..p3, Row 1: p4..p7, each uniquely identifiable.
@@ -276,4 +277,59 @@ fn simulator_end_to_end_display_touch_backlight_keys() {
             },
         ]
     );
+}
+
+#[test]
+fn pixel_shift_schedule_is_adjacent_and_covers_bounds() {
+    let t0 = Instant::now();
+    let mut mgr = PixelShiftManager::new(
+        PixelShiftConfig {
+            enabled: true,
+            max_shift_x: 2,
+            max_shift_y: 1,
+            step_interval: Duration::from_secs(60),
+        },
+        t0,
+    );
+
+    let sched = mgr.schedule();
+    assert_eq!(sched[0], (0, 0));
+    for win in sched.windows(2) {
+        let manhattan = (win[0].0 - win[1].0).abs() + (win[0].1 - win[1].1).abs();
+        assert_eq!(
+            manhattan, 1,
+            "non-adjacent step: {:?} -> {:?}",
+            win[0], win[1]
+        );
+    }
+    let wrap_dist =
+        (sched.last().unwrap().0 - sched[0].0).abs() + (sched.last().unwrap().1 - sched[0].1).abs();
+    assert_eq!(wrap_dist, 1, "wrap-around should be 1px adjacent");
+
+    for y in -1..=1 {
+        for x in -2..=2 {
+            assert!(sched.contains(&(x, y)), "missing offset ({x}, {y})");
+        }
+    }
+
+    assert_eq!(mgr.current_offset(), (0, 0));
+    assert!(mgr.tick(t0 + Duration::from_secs(30)).is_none());
+    assert_eq!(mgr.tick(t0 + Duration::from_secs(60)), Some((1, 0)));
+    assert_eq!(mgr.compensate_touch(101.0, 30.0, 2170, 60), (100.0, 30.0));
+}
+
+#[test]
+fn apply_pixel_shift_fills_exposed_borders_with_black() {
+    // 4x3 solid white frame
+    let src = vec![255u8; 4 * 3 * 4];
+    let mut dst = vec![0u8; src.len()];
+    apply_pixel_shift(&src, 4, 3, 1, -1, &mut dst).unwrap();
+
+    // Left column (x=0) and bottom row (y=2) are exposed and must be opaque black.
+    assert_eq!(pixel_at(&dst, 4, 0, 0), [0, 0, 0, 255]);
+    assert_eq!(pixel_at(&dst, 4, 0, 1), [0, 0, 0, 255]);
+    assert_eq!(pixel_at(&dst, 4, 2, 2), [0, 0, 0, 255]);
+    // Shifted interior pixel (x=1, y=1) retains white.
+    assert_eq!(pixel_at(&dst, 4, 1, 1), [255, 255, 255, 255]);
+    assert_eq!(pixel_at(&dst, 4, 3, 0), [255, 255, 255, 255]);
 }

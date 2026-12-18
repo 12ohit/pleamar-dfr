@@ -5,4 +5,7 @@ edition.workspace = true
 description = "Privileged hardware bridge daemon for MacBook Touch Bar on Linux"
 
 [dependencies]
-# Added in M3/M4: pleamar-dfr-hal, pleamar-dfr-hw, pleamar-dfr-ipc
+pleamar-dfr-hal = { workspace = true }
+pleamar-dfr-hw = { workspace = true }
+pleamar-dfr-ipc = { workspace = true }
+libc = "0.2"

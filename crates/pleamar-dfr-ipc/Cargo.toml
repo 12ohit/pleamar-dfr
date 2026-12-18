@@ -5,4 +5,4 @@ edition.workspace = true
 description = "Shared Unix socket / memfd frame and event IPC protocol for pleamar-dfr"
 
 [dependencies]
-# Added in M4: pleamar-dfr-hal
+pleamar-dfr-hal = { workspace = true }

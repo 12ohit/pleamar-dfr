@@ -1,0 +1,175 @@
+use pleamar_dfr_hal::{
+    BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, KeyAction, KeyCode, KeyEmitter,
+    Orientation, PixelFormat, TouchEvent, TouchInputBackend, TouchPhase,
+};
+use pleamar_dfr_ipc::protocol::{ClientMessage, DaemonMessage, PROTOCOL_VERSION};
+use pleamar_dfr_ipc::{IpcBacklight, IpcClient, IpcDisplay, IpcError, IpcKeys, IpcTouch};
+use std::io::Cursor;
+use std::os::unix::net::UnixListener;
+use std::time::Duration;
+
+#[test]
+fn protocol_round_trips_all_message_variants() {
+    let geom = DisplayGeometry::macbook_intel_2170x60();
+    let daemon_msgs = vec![
+        DaemonMessage::Hello {
+            version: PROTOCOL_VERSION,
+            geometry: geom,
+            brightness: 0.75,
+            blanked: false,
+        },
+        DaemonMessage::Touch(TouchEvent::from_normalized(
+            1,
+            TouchPhase::Move,
+            0.25,
+            0.5,
+            geom,
+            42_000,
+        )),
+        DaemonMessage::PowerState {
+            brightness: 0.2,
+            blanked: true,
+        },
+        DaemonMessage::Pong,
+    ];
+    for msg in daemon_msgs {
+        let mut buf = Vec::new();
+        msg.write_to(&mut buf).unwrap();
+        let decoded = DaemonMessage::read_from(&mut Cursor::new(&buf)).unwrap();
+        assert_eq!(decoded, msg);
+    }
+
+    let client_msgs = vec![
+        ClientMessage::SubmitFrame {
+            width: 60,
+            height: 2170,
+            format: PixelFormat::Xrgb8888,
+            dirty_rect: Some([0, 10, 60, 100]),
+            pixels: vec![0xAA; 60 * 2170 * 4],
+        },
+        ClientMessage::EmitKey {
+            key: KeyCode::Function(11),
+            action: KeyAction::Tap,
+        },
+        ClientMessage::SetBrightness(0.5),
+        ClientMessage::SetBlanked(true),
+        ClientMessage::Ping,
+    ];
+    for msg in client_msgs {
+        let mut buf = Vec::new();
+        msg.write_to(&mut buf).unwrap();
+        let decoded = ClientMessage::read_from(&mut Cursor::new(&buf)).unwrap();
+        assert_eq!(decoded, msg);
+    }
+}
+
+#[test]
+fn protocol_rejects_oversized_or_truncated_frames() {
+    let bad_len = (16 * 1024 * 1024u32).to_le_bytes();
+    let err = ClientMessage::read_from(&mut Cursor::new(bad_len)).unwrap_err();
+    assert!(matches!(err, IpcError::Protocol(_)));
+
+    let eof = DaemonMessage::read_from(&mut Cursor::new(&[])).unwrap_err();
+    assert_eq!(eof, IpcError::Disconnected);
+}
+
+#[test]
+fn ipc_client_hal_adapters_round_trip_over_unix_socket() {
+    let sock =
+        std::env::temp_dir().join(format!("pleamar-dfr-ipc-test-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&sock);
+    let listener = UnixListener::bind(&sock).unwrap();
+
+    let geom = DisplayGeometry {
+        logical_width: 8,
+        logical_height: 4,
+        native_orientation: Orientation::Deg0,
+        pixel_format: PixelFormat::Rgba8888,
+    };
+
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        DaemonMessage::Hello {
+            version: PROTOCOL_VERSION,
+            geometry: geom,
+            brightness: 0.8,
+            blanked: false,
+        }
+        .write_to(&mut stream)
+        .unwrap();
+
+        DaemonMessage::Touch(TouchEvent::from_normalized(
+            0,
+            TouchPhase::Down,
+            0.5,
+            0.5,
+            geom,
+            100,
+        ))
+        .write_to(&mut stream)
+        .unwrap();
+
+        let frame_msg = ClientMessage::read_from(&mut stream).unwrap();
+        assert!(matches!(
+            frame_msg,
+            ClientMessage::SubmitFrame {
+                width: 8,
+                height: 4,
+                ..
+            }
+        ));
+        let key_msg = ClientMessage::read_from(&mut stream).unwrap();
+        assert_eq!(
+            key_msg,
+            ClientMessage::EmitKey {
+                key: KeyCode::Esc,
+                action: KeyAction::Tap
+            }
+        );
+        let bl_msg = ClientMessage::read_from(&mut stream).unwrap();
+        assert_eq!(bl_msg, ClientMessage::SetBrightness(0.4));
+        // Wait for client to close cleanly.
+        assert_eq!(
+            ClientMessage::read_from(&mut stream),
+            Err(IpcError::Disconnected)
+        );
+    });
+
+    let client = IpcClient::connect(&sock).unwrap();
+    let mut disp = IpcDisplay(client.clone());
+    let mut touch = IpcTouch(client.clone());
+    let mut keys = IpcKeys(client.clone());
+    let mut bl = IpcBacklight(client.clone());
+
+    let pixels = vec![128u8; 8 * 4 * 4];
+    disp.present_frame(FrameSlice {
+        width: 8,
+        height: 4,
+        format: PixelFormat::Rgba8888,
+        data: &pixels,
+        dirty_rect: None,
+    })
+    .unwrap();
+    keys.emit_key(KeyCode::Esc, KeyAction::Tap).unwrap();
+    bl.set_brightness(0.4).unwrap();
+
+    // Wait briefly for rx thread to receive the touch event.
+    let mut touches = Vec::new();
+    for _ in 0..50 {
+        touch.poll_events(&mut touches).unwrap();
+        if !touches.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(touches.len(), 1);
+    assert_eq!(touches[0].phase, TouchPhase::Down);
+
+    drop(disp);
+    drop(touch);
+    drop(keys);
+    drop(bl);
+    drop(client);
+    server.join().unwrap();
+    let _ = std::fs::remove_file(&sock);
+}

@@ -1,0 +1,238 @@
+//! User-session IPC client and HAL adapters for `pleamar-dfrd`.
+
+use crate::protocol::{ClientMessage, DaemonMessage, PROTOCOL_VERSION};
+use crate::{IpcError, Result};
+use pleamar_dfr_hal::{
+    BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyAction, KeyCode,
+    KeyEmitter, TouchEvent, TouchInputBackend,
+};
+use std::collections::VecDeque;
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+struct IpcSharedState {
+    touches: Mutex<VecDeque<TouchEvent>>,
+    power: Mutex<(f32, bool)>,
+    disconnected: AtomicBool,
+}
+
+/// Connected client session to `pleamar-dfrd`, exposing HAL trait adapters.
+pub struct IpcClient {
+    geometry: DisplayGeometry,
+    writer: Mutex<UnixStream>,
+    state: Arc<IpcSharedState>,
+}
+
+impl Drop for IpcClient {
+    fn drop(&mut self) {
+        self.state.disconnected.store(true, Ordering::Release);
+        if let Ok(stream) = self.writer.lock() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+impl IpcClient {
+    /// Connects to `pleamar-dfrd` at `socket_path` and completes the `Hello` handshake.
+    pub fn connect(socket_path: &Path) -> Result<Arc<Self>> {
+        let mut stream = UnixStream::connect(socket_path)?;
+        let hello = DaemonMessage::read_from(&mut stream)?;
+        let (version, geometry, brightness, blanked) = match hello {
+            DaemonMessage::Hello {
+                version,
+                geometry,
+                brightness,
+                blanked,
+            } => (version, geometry, brightness, blanked),
+            other => {
+                return Err(IpcError::Protocol(format!(
+                    "expected Hello handshake, got {other:?}"
+                )));
+            }
+        };
+        if version != PROTOCOL_VERSION {
+            return Err(IpcError::Protocol(format!(
+                "protocol version mismatch: daemon={version}, client={PROTOCOL_VERSION}"
+            )));
+        }
+
+        let mut reader = stream.try_clone()?;
+        let state = Arc::new(IpcSharedState {
+            touches: Mutex::new(VecDeque::new()),
+            power: Mutex::new((brightness, blanked)),
+            disconnected: AtomicBool::new(false),
+        });
+
+        let rx_state = state.clone();
+        let _ = std::thread::Builder::new()
+            .name("dfr-ipc-rx".into())
+            .spawn(move || {
+                loop {
+                    match DaemonMessage::read_from(&mut reader) {
+                        Ok(DaemonMessage::Touch(ev)) => {
+                            if let Ok(mut q) = rx_state.touches.lock() {
+                                q.push_back(ev);
+                            }
+                        }
+                        Ok(DaemonMessage::PowerState {
+                            brightness,
+                            blanked,
+                        }) => {
+                            if let Ok(mut p) = rx_state.power.lock() {
+                                *p = (brightness, blanked);
+                            }
+                        }
+                        Ok(DaemonMessage::Hello { .. } | DaemonMessage::Pong) => {}
+                        Err(_) => {
+                            rx_state.disconnected.store(true, Ordering::Release);
+                            break;
+                        }
+                    }
+                }
+            });
+
+        Ok(Arc::new(Self {
+            geometry,
+            writer: Mutex::new(stream),
+            state,
+        }))
+    }
+
+    /// Returns the display geometry advertised by `pleamar-dfrd`.
+    #[must_use]
+    pub fn geometry(&self) -> DisplayGeometry {
+        self.geometry
+    }
+
+    /// Returns `true` if the daemon closed the connection.
+    #[must_use]
+    pub fn is_disconnected(&self) -> bool {
+        self.state.disconnected.load(Ordering::Acquire)
+    }
+
+    fn send(&self, msg: &ClientMessage) -> Result<()> {
+        if self.is_disconnected() {
+            return Err(IpcError::Disconnected);
+        }
+        let mut guard = self
+            .writer
+            .lock()
+            .map_err(|_| IpcError::Io("ipc writer lock poisoned".into()))?;
+        if let Err(err) = msg.write_to(&mut *guard) {
+            if err == IpcError::Disconnected {
+                self.state.disconnected.store(true, Ordering::Release);
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+/// [`DisplayBackend`] forwarding frames over IPC to `pleamar-dfrd`.
+pub struct IpcDisplay(pub Arc<IpcClient>);
+
+impl DisplayBackend for IpcDisplay {
+    fn geometry(&self) -> DisplayGeometry {
+        self.0.geometry()
+    }
+
+    fn present_frame(&mut self, frame: FrameSlice<'_>) -> pleamar_dfr_hal::Result<()> {
+        self.0
+            .send(&ClientMessage::SubmitFrame {
+                width: frame.width,
+                height: frame.height,
+                format: frame.format,
+                dirty_rect: frame.dirty_rect,
+                pixels: frame.data.to_vec(),
+            })
+            .map_err(HalError::from)
+    }
+}
+
+/// [`TouchInputBackend`] draining touch events streamed from `pleamar-dfrd`.
+pub struct IpcTouch(pub Arc<IpcClient>);
+
+impl TouchInputBackend for IpcTouch {
+    fn poll_events(&mut self, out: &mut Vec<TouchEvent>) -> pleamar_dfr_hal::Result<usize> {
+        let mut q = self
+            .0
+            .state
+            .touches
+            .lock()
+            .map_err(|_| HalError::Io("ipc touch lock poisoned".into()))?;
+        let count = q.len();
+        if count > 0 {
+            out.extend(q.drain(..));
+            return Ok(count);
+        }
+        drop(q);
+        if self.0.is_disconnected() {
+            return Err(IpcError::Disconnected.into());
+        }
+        Ok(0)
+    }
+}
+
+/// [`KeyEmitter`] forwarding key events over IPC to `pleamar-dfrd`'s `uinput` sink.
+pub struct IpcKeys(pub Arc<IpcClient>);
+
+impl KeyEmitter for IpcKeys {
+    fn emit_key(&mut self, key: KeyCode, action: KeyAction) -> pleamar_dfr_hal::Result<()> {
+        self.0
+            .send(&ClientMessage::EmitKey { key, action })
+            .map_err(HalError::from)
+    }
+}
+
+/// [`BacklightBackend`] querying/updating `pleamar-dfrd` backlight state over IPC.
+pub struct IpcBacklight(pub Arc<IpcClient>);
+
+impl BacklightBackend for IpcBacklight {
+    fn brightness(&self) -> pleamar_dfr_hal::Result<f32> {
+        let p = self
+            .0
+            .state
+            .power
+            .lock()
+            .map_err(|_| HalError::Io("ipc power lock poisoned".into()))?;
+        Ok(p.0)
+    }
+
+    fn set_brightness(&mut self, level: f32) -> pleamar_dfr_hal::Result<()> {
+        if !level.is_finite() || !(0.0..=1.0).contains(&level) {
+            return Err(HalError::InvalidValue(format!(
+                "brightness {level} must be within 0.0..=1.0"
+            )));
+        }
+        self.0
+            .send(&ClientMessage::SetBrightness(level))
+            .map_err(HalError::from)?;
+        if let Ok(mut p) = self.0.state.power.lock() {
+            p.0 = level;
+        }
+        Ok(())
+    }
+
+    fn is_blanked(&self) -> pleamar_dfr_hal::Result<bool> {
+        let p = self
+            .0
+            .state
+            .power
+            .lock()
+            .map_err(|_| HalError::Io("ipc power lock poisoned".into()))?;
+        Ok(p.1)
+    }
+
+    fn set_blanked(&mut self, blanked: bool) -> pleamar_dfr_hal::Result<()> {
+        self.0
+            .send(&ClientMessage::SetBlanked(blanked))
+            .map_err(HalError::from)?;
+        if let Ok(mut p) = self.0.state.power.lock() {
+            p.1 = blanked;
+        }
+        Ok(())
+    }
+}

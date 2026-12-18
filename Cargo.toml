@@ -16,7 +16,6 @@ edition = "2024"
 
 [workspace.dependencies]
 pleamar-dfr-hal = { path = "crates/pleamar-dfr-hal" }
-# Internal workspace dependencies will be uncommented as milestones M2–M4 wire crates together:
-# pleamar-dfr-render = { path = "crates/pleamar-dfr-render" }
-# pleamar-dfr-hw = { path = "crates/pleamar-dfr-hw" }
-# pleamar-dfr-ipc = { path = "crates/pleamar-dfr-ipc" }
+pleamar-dfr-hw = { path = "crates/pleamar-dfr-hw" }
+pleamar-dfr-ipc = { path = "crates/pleamar-dfr-ipc" }
+pleamar-dfr-render = { path = "crates/pleamar-dfr-render" }

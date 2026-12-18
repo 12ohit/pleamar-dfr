@@ -1,0 +1,508 @@
+//! Binary length-prefixed framing and message codecs for `pleamar-dfrd` <-> `pleamar-dfr`.
+
+use crate::{IpcError, Result};
+use pleamar_dfr_hal::{
+    DisplayGeometry, KeyAction, KeyCode, Orientation, PixelFormat, TouchEvent, TouchPhase,
+};
+use std::io::{Read, Write};
+
+/// Current wire protocol version.
+pub const PROTOCOL_VERSION: u16 = 1;
+
+/// Maximum single IPC message payload (8 MiB, safely above any Touch Bar frame).
+pub const MAX_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
+
+const TAG_CLIENT_FRAME: u8 = 1;
+const TAG_CLIENT_KEY: u8 = 2;
+const TAG_CLIENT_BRIGHTNESS: u8 = 3;
+const TAG_CLIENT_BLANKED: u8 = 4;
+const TAG_CLIENT_PING: u8 = 5;
+
+const TAG_DAEMON_HELLO: u8 = 101;
+const TAG_DAEMON_TOUCH: u8 = 102;
+const TAG_DAEMON_POWER: u8 = 103;
+const TAG_DAEMON_PONG: u8 = 104;
+
+/// Messages sent from the user-session renderer (`pleamar-dfr`) to `pleamar-dfrd`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClientMessage {
+    SubmitFrame {
+        width: u32,
+        height: u32,
+        format: PixelFormat,
+        dirty_rect: Option<[u32; 4]>,
+        pixels: Vec<u8>,
+    },
+    EmitKey {
+        key: KeyCode,
+        action: KeyAction,
+    },
+    SetBrightness(f32),
+    SetBlanked(bool),
+    Ping,
+}
+
+/// Messages sent from `pleamar-dfrd` to the connected user-session client.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DaemonMessage {
+    Hello {
+        version: u16,
+        geometry: DisplayGeometry,
+        brightness: f32,
+        blanked: bool,
+    },
+    Touch(TouchEvent),
+    PowerState {
+        brightness: f32,
+        blanked: bool,
+    },
+    Pong,
+}
+
+impl ClientMessage {
+    /// Encodes and writes a framed [`ClientMessage`] to `writer`.
+    pub fn write_to(&self, writer: &mut impl Write) -> Result<()> {
+        let mut buf = Vec::new();
+        let tag = match self {
+            Self::SubmitFrame {
+                width,
+                height,
+                format,
+                dirty_rect,
+                pixels,
+            } => {
+                buf.extend_from_slice(&width.to_le_bytes());
+                buf.extend_from_slice(&height.to_le_bytes());
+                buf.push(encode_pixel_format(*format));
+                match dirty_rect {
+                    Some(r) => {
+                        buf.push(1);
+                        for v in r {
+                            buf.extend_from_slice(&v.to_le_bytes());
+                        }
+                    }
+                    None => buf.push(0),
+                }
+                buf.extend_from_slice(&(pixels.len() as u32).to_le_bytes());
+                buf.extend_from_slice(pixels);
+                TAG_CLIENT_FRAME
+            }
+            Self::EmitKey { key, action } => {
+                let (ktag, kval) = encode_key_code(*key);
+                buf.push(ktag);
+                buf.extend_from_slice(&kval.to_le_bytes());
+                buf.push(encode_key_action(*action));
+                TAG_CLIENT_KEY
+            }
+            Self::SetBrightness(level) => {
+                buf.extend_from_slice(&level.to_le_bytes());
+                TAG_CLIENT_BRIGHTNESS
+            }
+            Self::SetBlanked(blanked) => {
+                buf.push(u8::from(*blanked));
+                TAG_CLIENT_BLANKED
+            }
+            Self::Ping => TAG_CLIENT_PING,
+        };
+        write_raw_frame(writer, tag, &buf)
+    }
+
+    /// Reads and decodes a [`ClientMessage`] from a blocking `reader`.
+    pub fn read_from(reader: &mut impl Read) -> Result<Self> {
+        let (tag, payload) = read_raw_frame(reader)?;
+        Self::decode(tag, &payload)
+    }
+
+    /// Decodes a [`ClientMessage`] from a raw frame tag and payload slice.
+    pub fn decode(tag: u8, data: &[u8]) -> Result<Self> {
+        let mut cur = Cursor::new(data);
+        match tag {
+            TAG_CLIENT_FRAME => {
+                let width = cur.read_u32()?;
+                let height = cur.read_u32()?;
+                let format = decode_pixel_format(cur.read_u8()?)?;
+                let has_dirty = cur.read_u8()? != 0;
+                let dirty_rect = if has_dirty {
+                    Some([
+                        cur.read_u32()?,
+                        cur.read_u32()?,
+                        cur.read_u32()?,
+                        cur.read_u32()?,
+                    ])
+                } else {
+                    None
+                };
+                let pix_len = cur.read_u32()? as usize;
+                let pixels = cur.read_bytes(pix_len)?.to_vec();
+                Ok(Self::SubmitFrame {
+                    width,
+                    height,
+                    format,
+                    dirty_rect,
+                    pixels,
+                })
+            }
+            TAG_CLIENT_KEY => {
+                let ktag = cur.read_u8()?;
+                let kval = cur.read_u16()?;
+                let action = decode_key_action(cur.read_u8()?)?;
+                let key = decode_key_code(ktag, kval)?;
+                Ok(Self::EmitKey { key, action })
+            }
+            TAG_CLIENT_BRIGHTNESS => Ok(Self::SetBrightness(cur.read_f32()?)),
+            TAG_CLIENT_BLANKED => Ok(Self::SetBlanked(cur.read_u8()? != 0)),
+            TAG_CLIENT_PING => Ok(Self::Ping),
+            other => Err(IpcError::Protocol(format!("unknown client tag {other}"))),
+        }
+    }
+}
+
+impl DaemonMessage {
+    /// Encodes and writes a framed [`DaemonMessage`] to `writer`.
+    pub fn write_to(&self, writer: &mut impl Write) -> Result<()> {
+        let mut buf = Vec::new();
+        let tag = match self {
+            Self::Hello {
+                version,
+                geometry,
+                brightness,
+                blanked,
+            } => {
+                buf.extend_from_slice(&version.to_le_bytes());
+                buf.extend_from_slice(&geometry.logical_width.to_le_bytes());
+                buf.extend_from_slice(&geometry.logical_height.to_le_bytes());
+                buf.push(encode_orientation(geometry.native_orientation));
+                buf.push(encode_pixel_format(geometry.pixel_format));
+                buf.extend_from_slice(&brightness.to_le_bytes());
+                buf.push(u8::from(*blanked));
+                TAG_DAEMON_HELLO
+            }
+            Self::Touch(ev) => {
+                buf.extend_from_slice(&ev.slot.to_le_bytes());
+                buf.push(encode_touch_phase(ev.phase));
+                buf.extend_from_slice(&ev.x.to_le_bytes());
+                buf.extend_from_slice(&ev.y.to_le_bytes());
+                buf.extend_from_slice(&ev.norm_x.to_le_bytes());
+                buf.extend_from_slice(&ev.norm_y.to_le_bytes());
+                buf.extend_from_slice(&ev.timestamp_ms.to_le_bytes());
+                TAG_DAEMON_TOUCH
+            }
+            Self::PowerState {
+                brightness,
+                blanked,
+            } => {
+                buf.extend_from_slice(&brightness.to_le_bytes());
+                buf.push(u8::from(*blanked));
+                TAG_DAEMON_POWER
+            }
+            Self::Pong => TAG_DAEMON_PONG,
+        };
+        write_raw_frame(writer, tag, &buf)
+    }
+
+    /// Reads and decodes a [`DaemonMessage`] from `reader`.
+    pub fn read_from(reader: &mut impl Read) -> Result<Self> {
+        let (tag, payload) = read_raw_frame(reader)?;
+        Self::decode(tag, &payload)
+    }
+
+    fn decode(tag: u8, data: &[u8]) -> Result<Self> {
+        let mut cur = Cursor::new(data);
+        match tag {
+            TAG_DAEMON_HELLO => {
+                let version = cur.read_u16()?;
+                let logical_width = cur.read_u32()?;
+                let logical_height = cur.read_u32()?;
+                let native_orientation = decode_orientation(cur.read_u8()?)?;
+                let pixel_format = decode_pixel_format(cur.read_u8()?)?;
+                let brightness = cur.read_f32()?;
+                let blanked = cur.read_u8()? != 0;
+                Ok(Self::Hello {
+                    version,
+                    geometry: DisplayGeometry {
+                        logical_width,
+                        logical_height,
+                        native_orientation,
+                        pixel_format,
+                    },
+                    brightness,
+                    blanked,
+                })
+            }
+            TAG_DAEMON_TOUCH => Ok(Self::Touch(TouchEvent {
+                slot: cur.read_u32()?,
+                phase: decode_touch_phase(cur.read_u8()?)?,
+                x: cur.read_f32()?,
+                y: cur.read_f32()?,
+                norm_x: cur.read_f32()?,
+                norm_y: cur.read_f32()?,
+                timestamp_ms: cur.read_u64()?,
+            })),
+            TAG_DAEMON_POWER => Ok(Self::PowerState {
+                brightness: cur.read_f32()?,
+                blanked: cur.read_u8()? != 0,
+            }),
+            TAG_DAEMON_PONG => Ok(Self::Pong),
+            other => Err(IpcError::Protocol(format!("unknown daemon tag {other}"))),
+        }
+    }
+}
+
+fn write_raw_frame(writer: &mut impl Write, tag: u8, payload: &[u8]) -> Result<()> {
+    let total = 1usize
+        .checked_add(payload.len())
+        .filter(|&len| len <= MAX_PAYLOAD_BYTES + 1)
+        .ok_or_else(|| IpcError::Protocol("outbound frame exceeds MAX_PAYLOAD_BYTES".into()))?;
+    writer.write_all(&(total as u32).to_le_bytes())?;
+    writer.write_all(&[tag])?;
+    writer.write_all(payload)?;
+    writer.flush()?;
+    Ok(())
+}
+
+fn read_raw_frame(reader: &mut impl Read) -> Result<(u8, Vec<u8>)> {
+    let mut len_buf = [0u8; 4];
+    match reader.read_exact(&mut len_buf) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+            return Err(IpcError::Disconnected);
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let total = u32::from_le_bytes(len_buf) as usize;
+    if total == 0 || total > MAX_PAYLOAD_BYTES + 1 {
+        return Err(IpcError::Protocol(format!(
+            "invalid IPC frame length {total}"
+        )));
+    }
+    let mut buf = vec![0u8; total];
+    reader.read_exact(&mut buf)?;
+    let tag = buf[0];
+    Ok((tag, buf[1..].to_vec()))
+}
+
+/// Incremental frame buffer for safely reading large messages (e.g. 520 KB frames)
+/// from a non-blocking [`std::os::unix::net::UnixStream`].
+#[derive(Debug, Default)]
+pub struct FrameAccumulator {
+    buf: Vec<u8>,
+}
+
+impl FrameAccumulator {
+    /// Creates an empty [`FrameAccumulator`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Drains all currently available bytes from `reader` without blocking.
+    ///
+    /// Returns `Ok(true)` if any bytes were read, `Ok(false)` on `WouldBlock`,
+    /// or `Err(IpcError::Disconnected)` on clean EOF.
+    pub fn feed_nonblocking(&mut self, reader: &mut impl Read) -> Result<bool> {
+        let mut read_any = false;
+        let mut chunk = [0u8; 64 * 1024];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => {
+                    return if read_any {
+                        Ok(true)
+                    } else {
+                        Err(IpcError::Disconnected)
+                    };
+                }
+                Ok(n) => {
+                    read_any = true;
+                    if self.buf.len() + n > MAX_PAYLOAD_BYTES + 5 {
+                        return Err(IpcError::Protocol(
+                            "IPC accumulator exceeded MAX_PAYLOAD_BYTES".into(),
+                        ));
+                    }
+                    self.buf.extend_from_slice(&chunk[..n]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(read_any),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    /// Extracts and decodes the next complete [`ClientMessage`], if available.
+    pub fn pop_client_message(&mut self) -> Result<Option<ClientMessage>> {
+        if self.buf.len() < 4 {
+            return Ok(None);
+        }
+        let total = u32::from_le_bytes(self.buf[0..4].try_into().unwrap()) as usize;
+        if total == 0 || total > MAX_PAYLOAD_BYTES + 1 {
+            return Err(IpcError::Protocol(format!(
+                "invalid IPC frame length {total}"
+            )));
+        }
+        if self.buf.len() < 4 + total {
+            return Ok(None);
+        }
+        let tag = self.buf[4];
+        let msg = ClientMessage::decode(tag, &self.buf[5..4 + total])?;
+        self.buf.drain(0..4 + total);
+        Ok(Some(msg))
+    }
+}
+
+struct Cursor<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+
+    fn read_bytes(&mut self, n: usize) -> Result<&'a [u8]> {
+        if self.pos + n > self.buf.len() {
+            return Err(IpcError::Protocol("unexpected end of IPC payload".into()));
+        }
+        let slice = &self.buf[self.pos..self.pos + n];
+        self.pos += n;
+        Ok(slice)
+    }
+
+    fn read_u8(&mut self) -> Result<u8> {
+        Ok(self.read_bytes(1)?[0])
+    }
+
+    fn read_u16(&mut self) -> Result<u16> {
+        Ok(u16::from_le_bytes(self.read_bytes(2)?.try_into().unwrap()))
+    }
+
+    fn read_u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.read_bytes(4)?.try_into().unwrap()))
+    }
+
+    fn read_u64(&mut self) -> Result<u64> {
+        Ok(u64::from_le_bytes(self.read_bytes(8)?.try_into().unwrap()))
+    }
+
+    fn read_f32(&mut self) -> Result<f32> {
+        Ok(f32::from_le_bytes(self.read_bytes(4)?.try_into().unwrap()))
+    }
+}
+
+const fn encode_orientation(o: Orientation) -> u8 {
+    match o {
+        Orientation::Deg0 => 0,
+        Orientation::Deg90 => 1,
+        Orientation::Deg180 => 2,
+        Orientation::Deg270 => 3,
+    }
+}
+
+fn decode_orientation(v: u8) -> Result<Orientation> {
+    match v {
+        0 => Ok(Orientation::Deg0),
+        1 => Ok(Orientation::Deg90),
+        2 => Ok(Orientation::Deg180),
+        3 => Ok(Orientation::Deg270),
+        _ => Err(IpcError::Protocol(format!("invalid orientation {v}"))),
+    }
+}
+
+const fn encode_pixel_format(f: PixelFormat) -> u8 {
+    match f {
+        PixelFormat::Rgba8888 => 0,
+        PixelFormat::Bgra8888 => 1,
+        PixelFormat::Xrgb8888 => 2,
+        PixelFormat::Argb8888 => 3,
+    }
+}
+
+fn decode_pixel_format(v: u8) -> Result<PixelFormat> {
+    match v {
+        0 => Ok(PixelFormat::Rgba8888),
+        1 => Ok(PixelFormat::Bgra8888),
+        2 => Ok(PixelFormat::Xrgb8888),
+        3 => Ok(PixelFormat::Argb8888),
+        _ => Err(IpcError::Protocol(format!("invalid pixel format {v}"))),
+    }
+}
+
+const fn encode_touch_phase(p: TouchPhase) -> u8 {
+    match p {
+        TouchPhase::Down => 0,
+        TouchPhase::Move => 1,
+        TouchPhase::Up => 2,
+        TouchPhase::Cancel => 3,
+    }
+}
+
+fn decode_touch_phase(v: u8) -> Result<TouchPhase> {
+    match v {
+        0 => Ok(TouchPhase::Down),
+        1 => Ok(TouchPhase::Move),
+        2 => Ok(TouchPhase::Up),
+        3 => Ok(TouchPhase::Cancel),
+        _ => Err(IpcError::Protocol(format!("invalid touch phase {v}"))),
+    }
+}
+
+const fn encode_key_action(a: KeyAction) -> u8 {
+    match a {
+        KeyAction::Press => 0,
+        KeyAction::Release => 1,
+        KeyAction::Tap => 2,
+    }
+}
+
+fn decode_key_action(v: u8) -> Result<KeyAction> {
+    match v {
+        0 => Ok(KeyAction::Press),
+        1 => Ok(KeyAction::Release),
+        2 => Ok(KeyAction::Tap),
+        _ => Err(IpcError::Protocol(format!("invalid key action {v}"))),
+    }
+}
+
+const fn encode_key_code(k: KeyCode) -> (u8, u16) {
+    match k {
+        KeyCode::Esc => (0, 0),
+        KeyCode::Function(n) => (1, n as u16),
+        KeyCode::BrightnessDown => (2, 0),
+        KeyCode::BrightnessUp => (3, 0),
+        KeyCode::KbdIllumDown => (4, 0),
+        KeyCode::KbdIllumUp => (5, 0),
+        KeyCode::PreviousTrack => (6, 0),
+        KeyCode::PlayPause => (7, 0),
+        KeyCode::NextTrack => (8, 0),
+        KeyCode::Mute => (9, 0),
+        KeyCode::VolumeDown => (10, 0),
+        KeyCode::VolumeUp => (11, 0),
+        KeyCode::LeftCtrl => (12, 0),
+        KeyCode::LeftShift => (13, 0),
+        KeyCode::LeftAlt => (14, 0),
+        KeyCode::LeftMeta => (15, 0),
+        KeyCode::RawEvdev(code) => (16, code),
+    }
+}
+
+fn decode_key_code(tag: u8, val: u16) -> Result<KeyCode> {
+    match tag {
+        0 => Ok(KeyCode::Esc),
+        1 => Ok(KeyCode::Function(val as u8)),
+        2 => Ok(KeyCode::BrightnessDown),
+        3 => Ok(KeyCode::BrightnessUp),
+        4 => Ok(KeyCode::KbdIllumDown),
+        5 => Ok(KeyCode::KbdIllumUp),
+        6 => Ok(KeyCode::PreviousTrack),
+        7 => Ok(KeyCode::PlayPause),
+        8 => Ok(KeyCode::NextTrack),
+        9 => Ok(KeyCode::Mute),
+        10 => Ok(KeyCode::VolumeDown),
+        11 => Ok(KeyCode::VolumeUp),
+        12 => Ok(KeyCode::LeftCtrl),
+        13 => Ok(KeyCode::LeftShift),
+        14 => Ok(KeyCode::LeftAlt),
+        15 => Ok(KeyCode::LeftMeta),
+        16 => Ok(KeyCode::RawEvdev(val)),
+        _ => Err(IpcError::Protocol(format!("invalid key code tag {tag}"))),
+    }
+}

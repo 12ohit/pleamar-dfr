@@ -5,4 +5,6 @@ edition.workspace = true
 description = "User-session Pleamar Touch Bar daemon and desktop integrations"
 
 [dependencies]
-# Added in M2/M4: pleamar-dfr-hal, pleamar-dfr-ipc, pleamar-dfr-render
+pleamar-dfr-hal = { workspace = true }
+pleamar-dfr-ipc = { workspace = true }
+pleamar-dfr-render = { workspace = true }

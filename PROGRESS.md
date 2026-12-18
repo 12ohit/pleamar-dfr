@@ -7,8 +7,8 @@
 
 ## Current Status
 
-- **Phase:** Milestone M3 complete (`M3.1`–`M3.5`, mocked integration suite passing; physical MacBook hardware testing pending)
-- **Next Up:** `M4.1`–`M4.4` — Unix socket / `memfd` IPC protocol (`pleamar-dfr-ipc`), privileged daemon (`pleamar-dfrd`) with TTY/greeter fallback strip + OLED pixel shift & power management, user-session agent (`pleamar-dfr`), and `udev`/`systemd` units.
+- **Phase:** Milestone M4 complete (`M4.1`–`M4.4`)
+- **Next Up:** `M5.1`–`M5.2` — Desktop integrations (Fn layer, PipeWire audio, MPRIS, battery/clock/Wi-Fi/Bluetooth, active app/window watcher, adaptive brightness) and the default Kado `.plm` Touch Bar theme (`themes/kado-default/`).
 - **GitHub Status:** Pending user setup of `gh` CLI and license decision (`LICENSING.md`).
 
 ---
@@ -21,7 +21,7 @@
 | **M1** | HAL traits + desktop preview simulator | `[x]` Done | Zero-dep HAL traits, transforms, PNG encoder & `preview_strip` example |
 | **M2** | Pleamar offscreen `wgpu` renderer + `.plm` host | `[x]` Done | Live `.plm` + Luau + `wgpu` SDF strip verified in `SimulatorBackend` |
 | **M3** | Linux DRM/KMS + `evdev`/`libinput` + `uinput` | `[x]` Done (mocked) | UAPI backend complete & tested via mocks; real T1/T2/Asahi hardware run pending |
-| **M4** | Privilege split (`pleamar-dfrd` <-> session IPC) | `[ ]` Not started | System/TTY fallback + user `.plm` config |
+| **M4** | Privilege split (`pleamar-dfrd` <-> session IPC) | `[x]` Done | IPC, fallback strip (`Esc`+`Fn`), `udev`/`systemd`, OLED pixel shift & idle power |
 | **M5** | Desktop integrations + Kado default `.plm` theme | `[ ]` Not started | MPRIS, PipeWire, active app IPC |
 | **M6** | Hardware docs (T1/T2/Asahi) & packaging | `[ ]` Not started | Include T1 out-of-tree driver prerequisites |
 | **M7** | Finalize license & publish to GitHub | `[ ]` Not started | Wait for user's `gh` setup + license choice |
@@ -90,3 +90,11 @@
 - Surveyed open-source Touch Bar daemons (`AsahiLinux/tiny-dfr` `EnablePixelShift` / `AdaptiveBrightness`, `dev-muhammad-adel/react-drm-for-touchbar` periodic pixel shifting + idle dim/off).
 - Added **M4.4** in `PLAN.md` and updated Section 5.4 of `ARCHITECTURE.md` to implement configurable orbital OLED pixel shifting (`±1..2 px` with OLED-black border fill and inverse touch compensation) at the HAL/daemon scanout layer, and added optional adaptive primary-display brightness tracking to **M5.1**.
 - **Next Session Handoff:** Begin `M4` (`M4.1`–`M4.4`) — `pleamar-dfr-ipc`, `pleamar-dfrd` (with fallback strip, `OledPowerManager`, and OLED pixel shift), `pleamar-dfr`, and `udev`/`systemd` units.
+
+### 2026-12-18 — Session 5 (M4: Privilege Split, IPC, Fallback Strip, OLED Pixel Shift & Systemd/Udev)
+- Implemented `crates/pleamar-dfr-hal/src/pixel_shift.rs` (`PixelShiftConfig`, `PixelShiftManager` 1px adjacent orbital schedule, `compensate_touch`, `apply_pixel_shift` with OLED-black border fill).
+- Implemented `crates/pleamar-dfr-ipc` (`protocol.rs` length-prefixed binary framing + `FrameAccumulator` for non-blocking partial reads of 520 KB frames, `client.rs` `IpcClient` + `IpcDisplay`/`IpcTouch`/`IpcKeys`/`IpcBacklight` HAL adapters).
+- Implemented `crates/pleamar-dfrd` (`DaemonEngine`, built-in Kado `FallbackStrip` with `Esc` + `Fn` `F1–F12` toggle + `Br-/Br+/Play/Mute/Vol-/Vol+`, `PixelShiftManager`, `OledPowerManager`, and `--simulator` mode).
+- Implemented `crates/pleamar-dfr` (user-session daemon resolving `~/.config/pleamar-dfr/touchbar.plm` and running `pleamar-dfr-render` over IPC) plus `systemd/99-pleamar-dfr.rules`, `systemd/pleamar-dfrd.service`, and `systemd/pleamar-dfr.service`.
+- Verified **25** workspace tests (`hal_tests`, `hw_tests`, `ipc_tests`, `render_tests`, `dfrd_tests`), `cargo clippy -- -D warnings`, and a live two-process `pleamar-dfrd` <-> `pleamar-dfr` smoke run over Unix socket.
+- **Next Session Handoff:** Begin `M5` — design and implement `themes/kado-default/` (`touchbar.plm` + `touchbar.luau`) wired to Pleamar's desktop services (`audio`, `media`, `battery`, `brightness`, `network`, `bluetooth`, `clock`, `window`, plus `Fn` key state and optional adaptive brightness).

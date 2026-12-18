@@ -1,0 +1,14 @@
+# MacBook Touch Bar hardware rules for pleamar-dfrd (Intel T1, Intel T2, Apple Silicon)
+
+# DRM display nodes (appletbdrm on T1/T2, adp on Apple Silicon Asahi)
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DRIVERS=="appletbdrm|adp", TAG+="systemd", TAG+="pleamar-dfr"
+
+# Touch Bar multitouch input devices (never match trackpads/mice)
+SUBSYSTEM=="input", KERNEL=="event[0-9]*", ATTRS{name}=="*Touch Bar*|*touchbar*|*apple_z2*", TAG+="systemd", TAG+="pleamar-dfr"
+SUBSYSTEM=="input", KERNEL=="event[0-9]*", ATTRS{idVendor}=="05ac", ATTRS{idProduct}=="8600|8302", TAG+="systemd", TAG+="pleamar-dfr"
+
+# Touch Bar OLED backlight sysfs nodes
+SUBSYSTEM=="backlight", KERNEL=="*appletb*|*apple-panel*|*touchbar*", TAG+="systemd", TAG+="pleamar-dfr"
+
+# Ensure /dev/uinput exists for virtual keyboard injection
+KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", MODE="0660", GROUP="input"
