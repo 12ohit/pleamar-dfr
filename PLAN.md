@@ -40,11 +40,11 @@ This plan is broken into small, self-contained **Milestones (M0–M7)** designed
 
 ### M2 — Pleamar Offscreen `wgpu` Renderer & `.plm` Scene Host (`pleamar-dfr-render`)
 **Goal:** Render real `.plm` scenes (with Luau + springs + SDF) to an offscreen `wgpu::Texture` and convert to Touch Bar dimensions.
-- [ ] **M2.1:** Initialize headless/offscreen `wgpu` device & surface-less render target matching logical Touch Bar dimensions (e.g., `2170x60` / `2008x64`, configurable per model).
-- [ ] **M2.2:** Wire Pleamar’s `.plm` loader, spring ticker, and Luau VM to the offscreen `wgpu` renderer.
-- [ ] **M2.3:** Implement GPU-side (compute/render pass) or fast CPU pixel rotation (90°/270°) + readback buffer into `DisplayBackend` format (`XRGB8888` / `ARGB8888`).
-- [ ] **M2.4:** Map pointer/touch hit-testing from `TouchInputBackend` into Pleamar’s widget interaction / Luau callbacks.
-- [ ] **M2.5:** Hot-reload `.plm` / `.luau` config files on filesystem change (debounced).
+- [x] **M2.1:** Initialize headless/offscreen `wgpu` device & surface-less render target matching logical Touch Bar dimensions (e.g., `2170x60` / `2008x64`, configurable per model).
+- [x] **M2.2:** Wire Pleamar’s `.plm` loader, spring ticker, and Luau VM to the offscreen `wgpu` renderer.
+- [x] **M2.3:** Implement GPU-side (compute/render pass) or fast CPU pixel rotation (90°/270°) + readback buffer into `DisplayBackend` format (`XRGB8888` / `ARGB8888`).
+- [x] **M2.4:** Map pointer/touch hit-testing from `TouchInputBackend` into Pleamar’s widget interaction / Luau callbacks.
+- [x] **M2.5:** Hot-reload `.plm` / `.luau` config files on filesystem change (debounced).
 - **Gate:** A sample `.plm` strip with animated spring buttons renders live in the M1 preview simulator and reacts to clicks.
 
 ### M3 — Linux DRM/KMS + `evdev`/`libinput` + `uinput` Hardware Backend (`pleamar-dfr-hw`)

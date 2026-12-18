@@ -1,0 +1,84 @@
+language 0.1
+
+scene TouchBarSample {
+    surface { size: 2170, 60 }
+
+    let bg = #0b0b0e
+    let pill = #1a1a20
+    let pill_accent = #1e3a6c
+    let active = #3b82f6
+    let ink = #f4f4f5
+
+    text dfr_action = ""
+    fact playing = false
+    fact muted = false
+
+    prop esc_pulse = 0 ~calm
+    prop play_pulse = 0 ~calm
+
+    box { from: 0, 0; size: 2170, 60; color: bg }
+
+    // Esc pill
+    body {
+        color: mix(pill_accent, active, max(esc.pressed, esc_pulse))
+        rim: 10%
+        box { at: 78, 30; size: 112 - 6 * esc_pulse, 42 - 3 * esc_pulse; corner: 12 }
+    }
+    text "esc" { at: 78, 30; anchor: center; size: 15; color: ink }
+    zone box esc { at: 78, 30; size: 116, 46; corner: 12 }
+    on press esc { esc_pulse: 1 }
+    on release esc { esc_pulse: 0 }
+
+    // Brightness controls
+    body {
+        color: mix(pill, active, bright_down.pressed)
+        rim: 8%
+        box { at: 580, 30; size: 120 - 6 * bright_down.pressed, 42; corner: 12 }
+    }
+    text "br-" { at: 580, 30; anchor: center; size: 15; color: ink }
+    zone box bright_down { at: 580, 30; size: 124, 46; corner: 12 }
+
+    body {
+        color: mix(pill, active, bright_up.pressed)
+        rim: 8%
+        box { at: 720, 30; size: 120 - 6 * bright_up.pressed, 42; corner: 12 }
+    }
+    text "br+" { at: 720, 30; anchor: center; size: 15; color: ink }
+    zone box bright_up { at: 720, 30; size: 124, 46; corner: 12 }
+
+    // Media Play/Pause toggle with spring glow
+    body {
+        color: mix(pill_accent, active, max(play_pulse, if(playing, 0.75, 0)))
+        rim: 10%
+        box { at: 1150, 30; size: 168 - 8 * play_pulse, 42; corner: 14 }
+    }
+    text if(playing, "pause", "play") { at: 1150, 30; anchor: center; size: 15; color: ink }
+    zone box play_pause { at: 1150, 30; size: 172, 46; corner: 14 }
+    on press play_pause { play_pulse: 1 }
+    on release play_pause { play_pulse: 0 }
+
+    // Audio controls
+    body {
+        color: mix(pill, active, max(mute.pressed, if(muted, 0.65, 0)))
+        rim: 8%
+        box { at: 1760, 30; size: 116 - 6 * mute.pressed, 42; corner: 12 }
+    }
+    text if(muted, "unmute", "mute") { at: 1760, 30; anchor: center; size: 14; color: ink }
+    zone box mute { at: 1760, 30; size: 120, 46; corner: 12 }
+
+    body {
+        color: mix(pill, active, vol_down.pressed)
+        rim: 8%
+        box { at: 1896, 30; size: 116 - 6 * vol_down.pressed, 42; corner: 12 }
+    }
+    text "vol-" { at: 1896, 30; anchor: center; size: 14; color: ink }
+    zone box vol_down { at: 1896, 30; size: 120, 46; corner: 12 }
+
+    body {
+        color: mix(pill, active, vol_up.pressed)
+        rim: 8%
+        box { at: 2032, 30; size: 116 - 6 * vol_up.pressed, 42; corner: 12 }
+    }
+    text "vol+" { at: 2032, 30; anchor: center; size: 14; color: ink }
+    zone box vol_up { at: 2032, 30; size: 120, 46; corner: 12 }
+}

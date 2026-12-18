@@ -1,2 +1,111 @@
 //! Offscreen `wgpu` renderer and Pleamar (`.plm`, Luau, spring physics) scene
-//! host with frame rotation and inverse touch mapping (Milestone M2).
+//! host with frame rotation, readback, and touch/key bridging.
+
+pub mod host;
+
+pub use host::{
+    ActionEvent, DfrPlatform, OffscreenFrames, SceneSummary, parse_action_value, parse_watch_line,
+    rotate_dirty_rect, run_scene, validate_scene,
+};
+
+use pleamar_dfr_hal::HalError;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+/// Configuration for running a `.plm` scene on an offscreen `DisplayBackend`.
+#[derive(Debug, Clone)]
+pub struct RenderConfig {
+    /// Path to the `.plm` scene file (adjacent `.luau` and imports hot-reload automatically).
+    pub scene_path: PathBuf,
+    /// Target frame cadence in Hz (`1..=240`, default `60`).
+    pub fps: u32,
+    /// Snap springs immediately without motion when `true`.
+    pub reduced_motion: bool,
+    /// Run the scene without system permissions (useful for untrusted previews).
+    pub no_permissions: bool,
+    /// Optional duration after which the Pleamar runtime exits cleanly.
+    pub seconds: Option<f64>,
+    /// Optional name for Pleamar's command socket (`--answer-as`).
+    pub answer_as: Option<String>,
+    /// Prefix of facts/texts watched for outbound key/control actions (default `"dfr_"`).
+    pub action_prefix: String,
+    /// Touch polling interval when using a [`pleamar_dfr_hal::TouchInputBackend`].
+    pub touch_poll_interval: Duration,
+}
+
+impl RenderConfig {
+    /// Creates a [`RenderConfig`] for `scene_path` with sensible Touch Bar defaults.
+    #[must_use]
+    pub fn new(scene_path: impl Into<PathBuf>) -> Self {
+        Self {
+            scene_path: scene_path.into(),
+            fps: 60,
+            reduced_motion: false,
+            no_permissions: false,
+            seconds: None,
+            answer_as: None,
+            action_prefix: "dfr_".to_owned(),
+            touch_poll_interval: Duration::from_millis(4),
+        }
+    }
+}
+
+/// Shared shutdown signal that stops the platform touch-poll loop cleanly.
+#[derive(Debug, Clone, Default)]
+pub struct RenderShutdown {
+    stop: Arc<AtomicBool>,
+}
+
+impl RenderShutdown {
+    /// Creates a new shutdown token.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Requests the render host to stop and flush.
+    pub fn trigger(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Returns `true` once shutdown has been requested.
+    #[must_use]
+    pub fn is_triggered(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+/// Errors produced by the Pleamar offscreen renderer host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenderError {
+    /// Scene compilation or validation failed.
+    Scene(String),
+    /// HAL display, touch, or key operation failed.
+    Hal(HalError),
+    /// Invalid configuration.
+    Config(String),
+}
+
+impl fmt::Display for RenderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Scene(msg) => write!(f, "scene error: {msg}"),
+            Self::Hal(err) => write!(f, "{err}"),
+            Self::Config(msg) => write!(f, "render config error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for RenderError {}
+
+impl From<HalError> for RenderError {
+    fn from(err: HalError) -> Self {
+        Self::Hal(err)
+    }
+}
+
+/// Convenience result alias for renderer operations.
+pub type Result<T> = std::result::Result<T, RenderError>;

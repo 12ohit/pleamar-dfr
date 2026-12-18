@@ -14,9 +14,9 @@ version = "0.1.0"
 edition = "2024"
 # Final license and repository URL pending selection (see LICENSING.md)
 
-# Internal workspace dependencies will be uncommented as milestones M1–M4 wire crates together:
-# [workspace.dependencies]
-# pleamar-dfr-hal = { path = "crates/pleamar-dfr-hal" }
+[workspace.dependencies]
+pleamar-dfr-hal = { path = "crates/pleamar-dfr-hal" }
+# Internal workspace dependencies will be uncommented as milestones M2–M4 wire crates together:
 # pleamar-dfr-render = { path = "crates/pleamar-dfr-render" }
 # pleamar-dfr-hw = { path = "crates/pleamar-dfr-hw" }
 # pleamar-dfr-ipc = { path = "crates/pleamar-dfr-ipc" }

@@ -7,8 +7,8 @@
 
 ## Current Status
 
-- **Phase:** Milestone M1 complete (`M1.1`–`M1.3`)
-- **Next Up:** `M2.1` — Wire `k4ditano/pleamar` into `pleamar-dfr-render`, implement offscreen `wgpu` `Platform`/`Frames` host, frame rotation/readback, and touch hit-test forwarding.
+- **Phase:** Milestone M2 complete (`M2.1`–`M2.5`)
+- **Next Up:** `M3.1` — Linux DRM/KMS dumb-buffer discovery & scanout, `evdev`/`libinput` touch input, sysfs backlight, and `uinput` virtual keyboard in `pleamar-dfr-hw`.
 - **GitHub Status:** Pending user setup of `gh` CLI and license decision (`LICENSING.md`).
 
 ---
@@ -19,7 +19,7 @@
 | :--- | :--- | :--- | :--- |
 | **M0** | Repo bootstrap & Pleamar upstream audit | `[x]` Done | Consumes `k4ditano/pleamar` via `Platform` + `gpu::Frames` traits |
 | **M1** | HAL traits + desktop preview simulator | `[x]` Done | Zero-dep HAL traits, transforms, PNG encoder & `preview_strip` example |
-| **M2** | Pleamar offscreen `wgpu` renderer + `.plm` host | `[ ]` Not started | Core rendering & rotation pipeline |
+| **M2** | Pleamar offscreen `wgpu` renderer + `.plm` host | `[x]` Done | Live `.plm` + Luau + `wgpu` SDF strip verified in `SimulatorBackend` |
 | **M3** | Linux DRM/KMS + `evdev`/`libinput` + `uinput` | `[ ]` Not started | Real Touch Bar hardware support |
 | **M4** | Privilege split (`pleamar-dfrd` <-> session IPC) | `[ ]` Not started | System/TTY fallback + user `.plm` config |
 | **M5** | Desktop integrations + Kado default `.plm` theme | `[ ]` Not started | MPRIS, PipeWire, active app IPC |
@@ -65,3 +65,13 @@
   - `simulator.rs` & `examples/preview_strip.rs`: `SimulatorBackend` implementing all 4 HAL traits with PNG snapshot export, physical/logical touch queuing, backlight state history, key logging, and a Kado-styled OLED Touch Bar test strip renderer.
 - Verified 7 integration tests in `crates/pleamar-dfr-hal/tests/hal_tests.rs`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo run -p pleamar-dfr-hal --example preview_strip`.
 - **Next Session Handoff:** Begin `M2` in `crates/pleamar-dfr-render` — add `pleamar` git dependency (`default-features = false, features = ["luau"]`), implement `pleamar::Platform` + `pleamar::Frames` offscreen `wgpu` host, and render a live `.plm` Touch Bar scene into `SimulatorBackend`.
+
+### 2026-12-18 — Session 3 (M2: Offscreen Pleamar `wgpu` Renderer & `.plm` Host)
+- Added `pleamar` (`v0.8.16`, `default-features = false, features = ["luau"]`) to `crates/pleamar-dfr-render` and locked 408 crates in `Cargo.lock`.
+- Implemented `crates/pleamar-dfr-render`:
+  - `DfrPlatform` (`pleamar::Platform`) & `OffscreenFrames` (`pleamar::Frames`) with double-buffered offscreen `wgpu::Texture`s (`Bgra8Unorm`), cached 256-byte-aligned readback staging buffer, `rotate_dirty_rect`, and single-pass rotation/packing into `DisplayBackend`.
+  - `TouchBridge` forwarding primary-slot `TouchEvent`s to `ToRender::Pointer` / `ToRender::Button`, plus `spawn_action_watcher` (`watch 0 dfr_`) forwarding `.plm`/Luau `dfr_action` and `dfr_key_*` updates to `KeyEmitter`.
+  - Built-in debounced `.plm` + `.luau` hot-reload via `pleamar::run_with` (`scenes::from_file::watch`).
+- Added Kado-styled sample scene (`examples/touchbar_sample.plm` + `examples/touchbar_sample.luau`), `examples/live_render.rs`, and 4 unit/validation tests in `tests/render_tests.rs`.
+- Verified live Vulkan offscreen rendering (`2170x60` -> rotated `60x2170 Xrgb8888`) and simulated touch reactions (`Esc` and `PlayPause`) in `SimulatorBackend`, visually inspected output PNG.
+- **Next Session Handoff:** Begin `M3` in `crates/pleamar-dfr-hw` — implement Linux DRM/KMS discovery & dumb-buffer scanout (`appletbdrm` / `adp`), `evdev` multitouch input, `/sys/class/backlight`, `/dev/uinput` virtual keyboard, and suspend/resume recovery.

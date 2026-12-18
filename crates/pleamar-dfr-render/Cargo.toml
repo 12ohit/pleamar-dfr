@@ -5,4 +5,5 @@ edition.workspace = true
 description = "Offscreen wgpu SDF + Pleamar (.plm / Luau / springs) host and pixel rotation"
 
 [dependencies]
-# Added as milestones progress: pleamar-dfr-hal (M2), pleamar (M2)
+pleamar-dfr-hal = { workspace = true }
+pleamar = { git = "https://github.com/k4ditano/pleamar", default-features = false, features = ["luau"] }
