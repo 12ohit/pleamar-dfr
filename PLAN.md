@@ -68,13 +68,13 @@ This plan is broken into small, self-contained **Milestones (M0–M7)** designed
 
 ### M5 — Desktop Integrations & Built-in Kado Touch Bar Theme
 **Goal:** Make the Touch Bar genuinely dynamic, app-aware, and aesthetically cohesive out of the box.
-- [ ] **M5.1:** Expose desktop/system data sources to Luau:
+- [x] **M5.1:** Expose desktop/system data sources to Luau:
   - `Fn` key state / layer switching (Control Strip <-> F1–F12).
   - Audio volume & mute (PipeWire / `wpctl` or native PipeWire bindings).
   - Media playback & scrubbing (MPRIS over D-Bus).
   - Display & keyboard brightness (including optional adaptive primary-display brightness tracking), battery, clock, Wi-Fi/Bluetooth status.
   - Active window / app-ID watcher (Hyprland, Sway, niri, KDE/KWin, GNOME Shell).
-- [ ] **M5.2:** Design and ship the default **Kado-styled `.plm` Touch Bar layout** (Esc, customizable Control Strip, expandable sliders for volume/brightness, MPRIS mini-player, and app-context buttons).
+- [x] **M5.2:** Design and ship the default **Kado-styled `.plm` Touch Bar layout** (Esc, customizable Control Strip, expandable sliders for volume/brightness, MPRIS mini-player, and app-context buttons).
 - **Gate:** Touch Bar dynamically updates active app strip, media controls, and sliders in real time.
 
 ### M6 — Packaging, Hardware Compatibility Guide & Documentation

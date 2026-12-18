@@ -6,15 +6,22 @@ pub mod backlight;
 pub mod drm;
 pub mod evdev;
 pub mod ioctl;
+pub mod keyboard;
 pub mod recovery;
 pub mod uinput;
 
-pub use backlight::{OledPowerConfig, OledPowerManager, OledPowerState, SysfsBacklightBackend};
+pub use backlight::{
+    OledPowerConfig, OledPowerManager, OledPowerState, SysfsBacklightBackend,
+    discover_primary_backlight_dir, read_backlight_level,
+};
 pub use drm::{
     DrmConfig, DrmDisplayBackend, DrmModeInfo, infer_orientation, is_touchbar_drm_driver,
 };
 pub use evdev::{
     AbsAxisBounds, EvdevConfig, EvdevTouchBackend, MtStateMachine, matches_touchbar_input,
+};
+pub use keyboard::{
+    KeyboardActivity, KeyboardMonitor, KeyboardStateTracker, matches_keyboard_input,
 };
 pub use recovery::{HardwareState, RecoveryAction, RecoveryConfig, RecoverySupervisor};
 pub use uinput::{UinputKeyEmitter, build_key_sequence, key_code_to_linux};

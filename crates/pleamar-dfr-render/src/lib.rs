@@ -15,8 +15,11 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+/// Polled source of external hardware `Fn` key state changes (`Some(true/false)` when changed).
+pub type FnStateSource = Arc<dyn Fn() -> Option<bool> + Send + Sync>;
+
 /// Configuration for running a `.plm` scene on an offscreen `DisplayBackend`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RenderConfig {
     /// Path to the `.plm` scene file (adjacent `.luau` and imports hot-reload automatically).
     pub scene_path: PathBuf,
@@ -34,6 +37,24 @@ pub struct RenderConfig {
     pub action_prefix: String,
     /// Touch polling interval when using a [`pleamar_dfr_hal::TouchInputBackend`].
     pub touch_poll_interval: Duration,
+    /// Optional hardware `Fn` key change watcher updating `fact fn_held` in Pleamar.
+    pub fn_state_source: Option<FnStateSource>,
+}
+
+impl fmt::Debug for RenderConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RenderConfig")
+            .field("scene_path", &self.scene_path)
+            .field("fps", &self.fps)
+            .field("reduced_motion", &self.reduced_motion)
+            .field("no_permissions", &self.no_permissions)
+            .field("seconds", &self.seconds)
+            .field("answer_as", &self.answer_as)
+            .field("action_prefix", &self.action_prefix)
+            .field("touch_poll_interval", &self.touch_poll_interval)
+            .field("has_fn_state_source", &self.fn_state_source.is_some())
+            .finish()
+    }
 }
 
 impl RenderConfig {
@@ -49,6 +70,7 @@ impl RenderConfig {
             answer_as: None,
             action_prefix: "dfr_".to_owned(),
             touch_poll_interval: Duration::from_millis(4),
+            fn_state_source: None,
         }
     }
 }

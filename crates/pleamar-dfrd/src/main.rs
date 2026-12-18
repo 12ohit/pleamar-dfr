@@ -6,8 +6,8 @@ use pleamar_dfr_hal::{
 };
 use pleamar_dfr_hw::backlight::BacklightConfig;
 use pleamar_dfr_hw::{
-    DrmConfig, DrmDisplayBackend, EvdevConfig, EvdevTouchBackend, OledPowerConfig,
-    SysfsBacklightBackend, UinputKeyEmitter,
+    DrmConfig, DrmDisplayBackend, EvdevConfig, EvdevTouchBackend, KeyboardMonitor, OledPowerConfig,
+    SysfsBacklightBackend, UinputKeyEmitter, discover_primary_backlight_dir,
 };
 use pleamar_dfr_ipc::resolve_socket_path;
 use pleamar_dfrd::{DaemonConfig, DaemonEngine};
@@ -28,6 +28,7 @@ fn print_help() {
          \t--simulator          Run with desktop SimulatorBackend instead of DRM/evdev/uinput\n\
          \t--snapshot PATH      PNG snapshot path when running with --simulator\n\
          \t--no-pixel-shift     Disable periodic OLED pixel shift\n\
+         \t--no-adaptive-brightness  Disable tracking primary screen backlight\n\
          \t--dim-after SECS     Idle seconds before OLED dimming (default: 45)\n\
          \t--blank-after SECS   Idle seconds before OLED blanking (default: 60)\n\
          \t-h, --help           Show this help\n\
@@ -43,6 +44,9 @@ fn main() {
         pixel_shift: PixelShiftConfig::default(),
         oled_power: OledPowerConfig::default(),
         poll_interval: Duration::from_millis(8),
+        adaptive_brightness: true,
+        min_adaptive_brightness: 0.25,
+        primary_backlight_dir: None,
     };
     let mut simulator_mode = false;
     let mut snapshot_path: Option<PathBuf> = None;
@@ -76,6 +80,7 @@ fn main() {
                 })));
             }
             "--no-pixel-shift" => cfg.pixel_shift.enabled = false,
+            "--no-adaptive-brightness" => cfg.adaptive_brightness = false,
             "--dim-after" => {
                 let secs: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
                     eprintln!("--dim-after requires integer seconds");
@@ -160,6 +165,10 @@ fn main() {
         }
     };
 
+    if !simulator_mode && cfg.adaptive_brightness {
+        cfg.primary_backlight_dir = discover_primary_backlight_dir(&BacklightConfig::default());
+    }
+
     let mut engine = DaemonEngine::new(
         cfg,
         backends.display,
@@ -171,6 +180,9 @@ fn main() {
         eprintln!("pleamar-dfrd: failed to start IPC daemon: {e}");
         std::process::exit(1);
     });
+    if !simulator_mode && let Ok(kbd) = KeyboardMonitor::open_all() {
+        engine.set_keyboard_monitor(kbd);
+    }
 
     let stop = install_signal_handler();
     println!(

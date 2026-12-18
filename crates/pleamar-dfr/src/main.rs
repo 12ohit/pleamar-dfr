@@ -33,8 +33,12 @@ fn print_help() {
     );
 }
 
-/// Resolves the default user `.plm` scene path from CLI, `$PLEAMAR_DFR_SCENE`,
-/// `$XDG_CONFIG_HOME/pleamar-dfr/touchbar.plm`, or `~/.config/pleamar-dfr/touchbar.plm`.
+/// Resolves the Touch Bar `.plm` scene path in priority order:
+/// 1. Explicit `--scene PATH`
+/// 2. `$PLEAMAR_DFR_SCENE`
+/// 3. `$XDG_CONFIG_HOME/pleamar-dfr/touchbar.plm` (or `~/.config/pleamar-dfr/touchbar.plm`)
+/// 4. `/usr/share/pleamar-dfr/themes/kado-default/touchbar.plm`
+/// 5. `./themes/kado-default/touchbar.plm`
 #[must_use]
 pub fn resolve_scene_path(explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = explicit {
@@ -43,15 +47,29 @@ pub fn resolve_scene_path(explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(env) = std::env::var_os(SCENE_ENV_VAR).filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(env));
     }
-    let config_root = std::env::var_os("XDG_CONFIG_HOME")
+    if let Some(config_root) = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME")
                 .filter(|v| !v.is_empty())
                 .map(|h| PathBuf::from(h).join(".config"))
-        })?;
-    Some(config_root.join("pleamar-dfr").join("touchbar.plm"))
+        })
+    {
+        let user_scene = config_root.join("pleamar-dfr").join("touchbar.plm");
+        if user_scene.is_file() {
+            return Some(user_scene);
+        }
+    }
+    for system_candidate in [
+        Path::new("/usr/share/pleamar-dfr/themes/kado-default/touchbar.plm"),
+        Path::new("themes/kado-default/touchbar.plm"),
+    ] {
+        if system_candidate.is_file() {
+            return Some(system_candidate.to_path_buf());
+        }
+    }
+    None
 }
 
 fn main() {
@@ -170,7 +188,7 @@ fn main() {
 
     let shutdown = RenderShutdown::new();
     let monitor_shutdown = shutdown.clone();
-    let monitor_client = client;
+    let monitor_client = client.clone();
     let _ = std::thread::Builder::new()
         .name("dfr-ipc-watch".into())
         .spawn(move || {
@@ -188,6 +206,8 @@ fn main() {
     cfg.seconds = seconds;
     cfg.reduced_motion = reduced_motion;
     cfg.no_permissions = no_permissions;
+    let fn_client = client;
+    cfg.fn_state_source = Some(Arc::new(move || fn_client.take_fn_changed()));
 
     if let Err(err) = run_scene(cfg, display, Some(touch), Some(keys), shutdown) {
         eprintln!("pleamar-dfr: {err}");

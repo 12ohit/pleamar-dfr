@@ -48,6 +48,15 @@ impl FallbackStrip {
         self.fn_layer
     }
 
+    /// Sets the `Fn` (`F1–F12`) layer state; returns `true` if it changed.
+    pub fn set_fn_layer(&mut self, active: bool) -> bool {
+        if self.fn_layer == active {
+            return false;
+        }
+        self.fn_layer = active;
+        true
+    }
+
     /// Processes a logical [`TouchEvent`]; returns `true` when the strip should be redrawn.
     pub fn handle_touch(
         &mut self,

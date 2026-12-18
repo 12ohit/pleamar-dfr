@@ -17,6 +17,16 @@ fn validate_sample_touchbar_scene_compiles() {
 }
 
 #[test]
+fn validate_kado_default_theme_compiles() {
+    let theme =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes/kado-default/touchbar.plm");
+    let summary = validate_scene(&theme).expect("themes/kado-default/touchbar.plm should compile");
+    assert_eq!(summary.surface_count, 1);
+    assert!(summary.zone_count >= 20);
+    assert!(summary.prop_count >= 3);
+}
+
+#[test]
 fn rotate_dirty_rect_transforms_all_orientations() {
     // 2170x60 logical rect at top-left [10, 5, 100, 20]
     let r = [10, 5, 100, 20];
@@ -107,6 +117,20 @@ fn parse_watch_lines_and_actions() {
         Some(ActionEvent::Key {
             key: KeyCode::Function(12),
             action: KeyAction::Press
+        })
+    );
+    assert_eq!(
+        parse_watch_line("text dfr_action 5:tap:alt+left", "dfr_"),
+        Some(ActionEvent::Shortcut {
+            modifiers: vec![KeyCode::LeftAlt],
+            key: KeyCode::RawEvdev(105),
+        })
+    );
+    assert_eq!(
+        parse_action_value("tap:ctrl+shift+s"),
+        Some(ActionEvent::Shortcut {
+            modifiers: vec![KeyCode::LeftCtrl, KeyCode::LeftShift],
+            key: KeyCode::RawEvdev(31),
         })
     );
     assert_eq!(parse_watch_line("fact other 1", "dfr_"), None);

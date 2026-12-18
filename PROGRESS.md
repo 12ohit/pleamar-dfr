@@ -7,8 +7,8 @@
 
 ## Current Status
 
-- **Phase:** Milestone M4 complete (`M4.1`–`M4.4`)
-- **Next Up:** `M5.1`–`M5.2` — Desktop integrations (Fn layer, PipeWire audio, MPRIS, battery/clock/Wi-Fi/Bluetooth, active app/window watcher, adaptive brightness) and the default Kado `.plm` Touch Bar theme (`themes/kado-default/`).
+- **Phase:** Milestone M5 complete (`M5.1`–`M5.2`)
+- **Next Up:** `M6.1`–`M6.3` — Hardware setup docs (Asahi M1/M2, `t2linux`, Intel T1 `appletbdrm` / `ibridge-switcher`), `.plm` Touch Bar authoring guide, and packaging files.
 - **GitHub Status:** Pending user setup of `gh` CLI and license decision (`LICENSING.md`).
 
 ---
@@ -22,7 +22,7 @@
 | **M2** | Pleamar offscreen `wgpu` renderer + `.plm` host | `[x]` Done | Live `.plm` + Luau + `wgpu` SDF strip verified in `SimulatorBackend` |
 | **M3** | Linux DRM/KMS + `evdev`/`libinput` + `uinput` | `[x]` Done (mocked) | UAPI backend complete & tested via mocks; real T1/T2/Asahi hardware run pending |
 | **M4** | Privilege split (`pleamar-dfrd` <-> session IPC) | `[x]` Done | IPC, fallback strip (`Esc`+`Fn`), `udev`/`systemd`, OLED pixel shift & idle power |
-| **M5** | Desktop integrations + Kado default `.plm` theme | `[ ]` Not started | MPRIS, PipeWire, active app IPC |
+| **M5** | Desktop integrations + Kado default `.plm` theme | `[x]` Done | `KEY_FN` layer, adaptive brightness, MPRIS/PipeWire/window + `themes/kado-default/` |
 | **M6** | Hardware docs (T1/T2/Asahi) & packaging | `[ ]` Not started | Include T1 out-of-tree driver prerequisites |
 | **M7** | Finalize license & publish to GitHub | `[ ]` Not started | Wait for user's `gh` setup + license choice |
 
@@ -98,3 +98,12 @@
 - Implemented `crates/pleamar-dfr` (user-session daemon resolving `~/.config/pleamar-dfr/touchbar.plm` and running `pleamar-dfr-render` over IPC) plus `systemd/99-pleamar-dfr.rules`, `systemd/pleamar-dfrd.service`, and `systemd/pleamar-dfr.service`.
 - Verified **25** workspace tests (`hal_tests`, `hw_tests`, `ipc_tests`, `render_tests`, `dfrd_tests`), `cargo clippy -- -D warnings`, and a live two-process `pleamar-dfrd` <-> `pleamar-dfr` smoke run over Unix socket.
 - **Next Session Handoff:** Begin `M5` — design and implement `themes/kado-default/` (`touchbar.plm` + `touchbar.luau`) wired to Pleamar's desktop services (`audio`, `media`, `battery`, `brightness`, `network`, `bluetooth`, `clock`, `window`, plus `Fn` key state and optional adaptive brightness).
+
+### 2026-12-18 — Session 6 (M5: Desktop Integrations & Kado Default `.plm` Theme)
+- Implemented hardware `Fn` (`KEY_FN`) & wake-on-key monitor (`pleamar-dfr-hw/src/keyboard.rs`), primary-display backlight discovery for adaptive brightness (`discover_primary_backlight_dir`), `DaemonMessage::FnState` IPC streaming, and `fn_state_source` -> `ToRender::ExternalFact("fn_held", ...)` + modifier shortcut parsing (`ctrl+t`, `alt+left`, etc.) in `pleamar-dfr-render`.
+- Implemented the default Kado Touch Bar theme in `themes/kado-default/touchbar.plm` and `themes/kado-default/touchbar.luau`:
+  - `Esc` + `Fn` layer switch (`F1–F12` function row vs Control Strip)
+  - Active window / app-context shortcuts (`window` service), MPRIS mini-player with interactive scrubbing (`media` + `media.seek`), expandable Brightness & Volume slider drawers (`brightness`, `audio`), and live Clock, Battery, Network, and Bluetooth telemetry.
+- Updated `pleamar-dfr` to fall back cleanly to `/usr/share/pleamar-dfr/themes/kado-default/touchbar.plm` / `./themes/kado-default/touchbar.plm`.
+- Verified **27** workspace tests (`cargo test --workspace --offline`), `cargo clippy -- -D warnings`, and rendered `themes/kado-default/touchbar.plm` live into `SimulatorBackend` (visually inspected PNG showing live clock, battery, brightness, MPRIS, and app strip).
+- **Next Session Handoff:** Begin `M6` — write hardware setup docs (`docs/` for Asahi M1/M2, Intel T2, Intel T1), `.plm` Touch Bar widget authoring guide, and packaging manifests (`PKGBUILD`, Nix flake, etc.).

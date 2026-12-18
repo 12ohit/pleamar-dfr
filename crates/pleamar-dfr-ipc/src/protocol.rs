@@ -22,6 +22,7 @@ const TAG_DAEMON_HELLO: u8 = 101;
 const TAG_DAEMON_TOUCH: u8 = 102;
 const TAG_DAEMON_POWER: u8 = 103;
 const TAG_DAEMON_PONG: u8 = 104;
+const TAG_DAEMON_FN: u8 = 105;
 
 /// Messages sent from the user-session renderer (`pleamar-dfr`) to `pleamar-dfrd`.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +57,7 @@ pub enum DaemonMessage {
         brightness: f32,
         blanked: bool,
     },
+    FnState(bool),
     Pong,
 }
 
@@ -195,6 +197,10 @@ impl DaemonMessage {
                 buf.push(u8::from(*blanked));
                 TAG_DAEMON_POWER
             }
+            Self::FnState(held) => {
+                buf.push(u8::from(*held));
+                TAG_DAEMON_FN
+            }
             Self::Pong => TAG_DAEMON_PONG,
         };
         write_raw_frame(writer, tag, &buf)
@@ -242,6 +248,7 @@ impl DaemonMessage {
                 brightness: cur.read_f32()?,
                 blanked: cur.read_u8()? != 0,
             }),
+            TAG_DAEMON_FN => Ok(Self::FnState(cur.read_u8()? != 0)),
             TAG_DAEMON_PONG => Ok(Self::Pong),
             other => Err(IpcError::Protocol(format!("unknown daemon tag {other}"))),
         }

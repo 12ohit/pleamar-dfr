@@ -1,7 +1,7 @@
 //! `pleamar::Platform` and `pleamar::Frames` offscreen implementation,
 //! staging texture readback, rotation, touch forwarding, and action watching.
 
-use crate::{RenderConfig, RenderError, RenderShutdown, Result};
+use crate::{FnStateSource, RenderConfig, RenderError, RenderShutdown, Result};
 use pleamar::scene::{Surface, ToRender};
 use pleamar::{Frames, NewSheet, Platform, PlatformWindow, Target, View, wgpu};
 use pleamar_dfr_hal::{
@@ -30,8 +30,13 @@ pub struct SceneSummary {
 /// Outbound action parsed from a scene's watched `dfr_*` fact or text update.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionEvent {
-    /// Emit a key press, release, or tap through [`KeyEmitter`].
+    /// Emit a single key press, release, or tap through [`KeyEmitter`].
     Key { key: KeyCode, action: KeyAction },
+    /// Emit a modifier+key shortcut combination through [`KeyEmitter`].
+    Shortcut {
+        modifiers: Vec<KeyCode>,
+        key: KeyCode,
+    },
 }
 
 /// Compiles and validates a `.plm` file using Pleamar's parser without starting `wgpu`.
@@ -118,6 +123,7 @@ pub fn run_scene(
         config.fps.clamp(1, 240),
         config.action_prefix,
         config.touch_poll_interval,
+        config.fn_state_source,
         shutdown,
     );
     pleamar::provide_platform(Box::new(platform));
@@ -134,6 +140,7 @@ pub struct DfrPlatform {
     fps: u32,
     action_prefix: String,
     touch_poll_interval: Duration,
+    fn_state_source: Option<FnStateSource>,
     shutdown: RenderShutdown,
 }
 
@@ -149,6 +156,7 @@ impl DfrPlatform {
         fps: u32,
         action_prefix: String,
         touch_poll_interval: Duration,
+        fn_state_source: Option<FnStateSource>,
         shutdown: RenderShutdown,
     ) -> Self {
         Self {
@@ -159,6 +167,7 @@ impl DfrPlatform {
             fps: fps.clamp(1, 240),
             action_prefix,
             touch_poll_interval,
+            fn_state_source,
             shutdown,
         }
     }
@@ -220,6 +229,17 @@ impl Platform for DfrPlatform {
         let mut touch_buf = Vec::with_capacity(16);
 
         while !self.shutdown.is_triggered() {
+            if let Some(fn_src) = &self.fn_state_source
+                && let Some(held) = fn_src()
+                && to_render
+                    .send(ToRender::ExternalFact(
+                        "fn_held",
+                        if held { "true" } else { "false" }.to_owned(),
+                    ))
+                    .is_err()
+            {
+                return;
+            }
             if let Some(touch_input) = &self.touch_input {
                 touch_buf.clear();
                 if let Ok(mut backend) = touch_input.lock()
@@ -570,10 +590,17 @@ fn spawn_action_watcher(
                     break;
                 }
                 let Ok(line) = line else { break };
-                if let Some(ActionEvent::Key { key, action }) = parse_watch_line(&line, &prefix)
+                if let Some(event) = parse_watch_line(&line, &prefix)
                     && let Ok(mut k) = emitter.lock()
                 {
-                    let _ = k.emit_key(key, action);
+                    match event {
+                        ActionEvent::Key { key, action } => {
+                            let _ = k.emit_key(key, action);
+                        }
+                        ActionEvent::Shortcut { modifiers, key } => {
+                            let _ = k.emit_shortcut(&modifiers, key);
+                        }
+                    }
                 }
             }
         });
@@ -610,14 +637,15 @@ pub fn parse_watch_line(line: &str, prefix: &str) -> Option<ActionEvent> {
     }
 }
 
-/// Parses a structured action string (`"<seq>:<action>:<key>"` or `"<action>:<key>"`).
+/// Parses a structured action string (`"<seq>:<action>:<key>"` or `"<action>:<key>"`,
+/// including modifier combinations like `"tap:ctrl+t"` or `"tap:ctrl+shift+p"`).
 #[must_use]
 pub fn parse_action_value(value: &str) -> Option<ActionEvent> {
     let mut segs: Vec<&str> = value.trim().split(':').collect();
     if segs.len() == 3 {
         segs.remove(0);
     }
-    let [action_str, key_str] = segs.as_slice() else {
+    let [action_str, key_spec] = segs.as_slice() else {
         return None;
     };
     let action = match *action_str {
@@ -626,8 +654,30 @@ pub fn parse_action_value(value: &str) -> Option<ActionEvent> {
         "tap" => KeyAction::Tap,
         _ => return None,
     };
-    let key = parse_key_name(key_str)?;
+
+    if key_spec.contains('+') && action == KeyAction::Tap {
+        let parts: Vec<&str> = key_spec.split('+').collect();
+        let (last, mods) = parts.split_last()?;
+        let mut modifiers = Vec::with_capacity(mods.len());
+        for m in mods {
+            modifiers.push(parse_modifier_name(m)?);
+        }
+        let key = parse_key_name(last)?;
+        return Some(ActionEvent::Shortcut { modifiers, key });
+    }
+
+    let key = parse_key_name(key_spec)?;
     Some(ActionEvent::Key { key, action })
+}
+
+fn parse_modifier_name(name: &str) -> Option<KeyCode> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "ctrl" | "control" | "leftctrl" => Some(KeyCode::LeftCtrl),
+        "shift" | "leftshift" => Some(KeyCode::LeftShift),
+        "alt" | "leftalt" => Some(KeyCode::LeftAlt),
+        "super" | "meta" | "logo" | "leftmeta" => Some(KeyCode::LeftMeta),
+        _ => None,
+    }
 }
 
 fn parse_key_name(name: &str) -> Option<KeyCode> {
@@ -649,6 +699,24 @@ fn parse_key_name(name: &str) -> Option<KeyCode> {
         "mute" => Some(KeyCode::Mute),
         "vol_down" | "volume_down" => Some(KeyCode::VolumeDown),
         "vol_up" | "volume_up" => Some(KeyCode::VolumeUp),
+        // Common Linux KEY_* codes for app-context Touch Bar shortcuts
+        "tab" => Some(KeyCode::RawEvdev(15)),
+        "enter" | "return" => Some(KeyCode::RawEvdev(28)),
+        "space" => Some(KeyCode::RawEvdev(57)),
+        "left" => Some(KeyCode::RawEvdev(105)),
+        "right" => Some(KeyCode::RawEvdev(106)),
+        "up" => Some(KeyCode::RawEvdev(103)),
+        "down" => Some(KeyCode::RawEvdev(108)),
+        "b" => Some(KeyCode::RawEvdev(48)),
+        "c" => Some(KeyCode::RawEvdev(46)),
+        "f" => Some(KeyCode::RawEvdev(33)),
+        "l" => Some(KeyCode::RawEvdev(38)),
+        "n" => Some(KeyCode::RawEvdev(49)),
+        "p" => Some(KeyCode::RawEvdev(25)),
+        "r" => Some(KeyCode::RawEvdev(19)),
+        "s" => Some(KeyCode::RawEvdev(31)),
+        "t" => Some(KeyCode::RawEvdev(20)),
+        "w" => Some(KeyCode::RawEvdev(17)),
         _ => lower.parse::<u16>().ok().map(KeyCode::RawEvdev),
     }
 }

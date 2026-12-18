@@ -27,12 +27,45 @@ impl Default for BacklightConfig {
             device_override: None,
             name_patterns: vec![
                 "appletb".to_owned(),
-                "apple-panel".to_owned(),
                 "touchbar".to_owned(),
                 "dfr".to_owned(),
             ],
         }
     }
+}
+
+/// Discovers the primary laptop display backlight directory (excluding Touch Bar nodes),
+/// used for optional adaptive brightness tracking.
+#[must_use]
+pub fn discover_primary_backlight_dir(config: &BacklightConfig) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(&config.sysfs_root).ok()?;
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("max_brightness").is_file())
+        .collect();
+    dirs.sort();
+    dirs.into_iter().find(|path| {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        !config
+            .name_patterns
+            .iter()
+            .any(|pat| name.contains(&pat.to_ascii_lowercase()))
+    })
+}
+
+/// Reads the normalized (`0.0..=1.0`) brightness level from a primary backlight directory.
+#[must_use]
+pub fn read_backlight_level(device_dir: &Path) -> Option<f32> {
+    let cur = read_sysfs_u32(&device_dir.join("brightness")).ok()?;
+    let max = read_sysfs_u32(&device_dir.join("max_brightness"))
+        .ok()?
+        .max(1);
+    Some((cur as f32 / max as f32).clamp(0.0, 1.0))
 }
 
 /// Discovers a Touch Bar backlight directory under `config.sysfs_root`.

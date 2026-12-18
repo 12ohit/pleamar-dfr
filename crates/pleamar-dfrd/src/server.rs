@@ -8,7 +8,7 @@ use pleamar_dfr_hal::{
     PixelFormat, PixelShiftConfig, PixelShiftManager, TouchEvent, TouchInputBackend,
     apply_pixel_shift, transform_frame,
 };
-use pleamar_dfr_hw::{OledPowerConfig, OledPowerManager};
+use pleamar_dfr_hw::{KeyboardMonitor, OledPowerConfig, OledPowerManager, read_backlight_level};
 use pleamar_dfr_ipc::IpcError;
 use pleamar_dfr_ipc::protocol::{ClientMessage, DaemonMessage, FrameAccumulator, PROTOCOL_VERSION};
 use std::collections::VecDeque;
@@ -32,6 +32,12 @@ pub struct DaemonConfig {
     pub oled_power: OledPowerConfig,
     /// Event loop poll cadence when idle.
     pub poll_interval: Duration,
+    /// Scale Touch Bar brightness dynamically with primary display backlight when present.
+    pub adaptive_brightness: bool,
+    /// Minimum Touch Bar brightness floor (`0.05..=1.0`) under adaptive brightness.
+    pub min_adaptive_brightness: f32,
+    /// Optional primary laptop display sysfs backlight directory for adaptive brightness.
+    pub primary_backlight_dir: Option<PathBuf>,
 }
 
 impl Default for DaemonConfig {
@@ -42,6 +48,9 @@ impl Default for DaemonConfig {
             pixel_shift: PixelShiftConfig::default(),
             oled_power: OledPowerConfig::default(),
             poll_interval: Duration::from_millis(8),
+            adaptive_brightness: true,
+            min_adaptive_brightness: 0.25,
+            primary_backlight_dir: None,
         }
     }
 }
@@ -63,6 +72,9 @@ pub struct DaemonEngine {
     shifted_scratch: Vec<u8>,
     fallback_phys_scratch: Vec<u8>,
     touch_buf: Vec<TouchEvent>,
+    keyboard: Option<KeyboardMonitor>,
+    last_adaptive_check: Instant,
+    last_primary_level: Option<f32>,
 }
 
 struct ClientConn {
@@ -113,9 +125,17 @@ impl DaemonEngine {
             shifted_scratch: vec![0u8; phys_len],
             fallback_phys_scratch: vec![0u8; phys_len],
             touch_buf: Vec::with_capacity(16),
+            keyboard: None,
+            last_adaptive_check: now,
+            last_primary_level: None,
         };
         engine.render_fallback();
         Ok(engine)
+    }
+
+    /// Attaches a non-blocking read-only [`KeyboardMonitor`] for `Fn` layer and wake events.
+    pub fn set_keyboard_monitor(&mut self, keyboard: KeyboardMonitor) {
+        self.keyboard = Some(keyboard);
     }
 
     /// Returns the bound Unix socket path.
@@ -147,14 +167,70 @@ impl DaemonEngine {
     /// Executes a single non-blocking poll/dispatch tick (ideal for deterministic tests).
     pub fn step(&mut self, now: Instant) {
         self.accept_clients();
+        self.poll_keyboard(now);
         self.poll_touch(now);
         self.poll_client_messages(now);
+        self.poll_adaptive_brightness(now);
 
         if self.pixel_shift.tick(now).is_some() {
             self.re_present_cached();
         }
         if let Some(bl) = self.backlight.as_deref_mut() {
             let _ = self.oled_power.tick(now, bl);
+        }
+    }
+
+    fn poll_keyboard(&mut self, now: Instant) {
+        let Some(kbd) = self.keyboard.as_mut() else {
+            return;
+        };
+        let activity = kbd.poll();
+        if activity.any_key_activity
+            && let Some(bl) = self.backlight.as_deref_mut()
+        {
+            let _ = self.oled_power.note_activity(now, bl);
+        }
+        if let Some(held) = activity.fn_state_changed {
+            if let Some(conn) = self.client.as_mut() {
+                if DaemonMessage::FnState(held)
+                    .write_to(&mut conn.stream)
+                    .is_err()
+                {
+                    self.client = None;
+                    self.fallback.set_fn_layer(held);
+                    self.render_fallback();
+                }
+            } else if self.fallback.set_fn_layer(held) {
+                self.render_fallback();
+            }
+        }
+    }
+
+    fn poll_adaptive_brightness(&mut self, now: Instant) {
+        if !self.config.adaptive_brightness {
+            return;
+        }
+        let Some(dir) = self.config.primary_backlight_dir.as_deref() else {
+            return;
+        };
+        if now.saturating_duration_since(self.last_adaptive_check) < Duration::from_millis(500) {
+            return;
+        }
+        self.last_adaptive_check = now;
+        let Some(primary) = read_backlight_level(dir) else {
+            return;
+        };
+        if self
+            .last_primary_level
+            .is_some_and(|prev| (prev - primary).abs() < 0.02)
+        {
+            return;
+        }
+        self.last_primary_level = Some(primary);
+        let floor = self.config.min_adaptive_brightness.clamp(0.05, 1.0);
+        let scaled = (floor + (1.0 - floor) * primary).clamp(floor, 1.0);
+        if let Some(bl) = self.backlight.as_deref_mut() {
+            let _ = self.oled_power.set_active_brightness(scaled, bl);
         }
     }
 
@@ -170,6 +246,13 @@ impl DaemonEngine {
                         blanked,
                     };
                     if hello.write_to(&mut stream).is_err() {
+                        continue;
+                    }
+                    if let Some(kbd) = self.keyboard.as_ref()
+                        && DaemonMessage::FnState(kbd.is_fn_held())
+                            .write_to(&mut stream)
+                            .is_err()
+                    {
                         continue;
                     }
                     if stream.set_nonblocking(true).is_err() {

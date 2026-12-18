@@ -132,6 +132,7 @@ fn daemon_engine_fallback_ipc_pixel_shift_and_oled_power() {
                 active_brightness: 1.0,
             },
             poll_interval: Duration::from_millis(2),
+            ..Default::default()
         },
         Box::new(SharedSim(sim.clone())),
         Box::new(SharedSim(sim.clone())),

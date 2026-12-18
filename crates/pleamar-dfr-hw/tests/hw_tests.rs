@@ -5,10 +5,11 @@ use pleamar_dfr_hw::backlight::BacklightConfig;
 use pleamar_dfr_hw::drm::enumerate_dri_cards;
 use pleamar_dfr_hw::evdev::RawInputEvent;
 use pleamar_dfr_hw::{
-    AbsAxisBounds, DrmConfig, EvdevConfig, HardwareState, HwError, MtStateMachine, OledPowerConfig,
-    OledPowerManager, OledPowerState, RecoveryAction, RecoveryConfig, RecoverySupervisor,
-    SysfsBacklightBackend, build_key_sequence, infer_orientation, is_touchbar_drm_driver,
-    key_code_to_linux, matches_touchbar_input,
+    AbsAxisBounds, DrmConfig, EvdevConfig, HardwareState, HwError, KeyboardActivity,
+    KeyboardStateTracker, MtStateMachine, OledPowerConfig, OledPowerManager, OledPowerState,
+    RecoveryAction, RecoveryConfig, RecoverySupervisor, SysfsBacklightBackend, build_key_sequence,
+    discover_primary_backlight_dir, infer_orientation, is_touchbar_drm_driver, key_code_to_linux,
+    matches_keyboard_input, matches_touchbar_input, read_backlight_level,
 };
 use std::time::{Duration, Instant};
 
@@ -187,12 +188,17 @@ fn sysfs_backlight_discovery_and_oled_power_manager() {
     std::fs::write(appletb.join("brightness"), "255\n").unwrap();
     std::fs::write(appletb.join("bl_power"), "0\n").unwrap();
 
-    let mut bl = SysfsBacklightBackend::open(BacklightConfig {
+    let bl_cfg = BacklightConfig {
         sysfs_root: root.clone(),
         ..Default::default()
-    })
-    .unwrap();
+    };
+    let mut bl = SysfsBacklightBackend::open(bl_cfg.clone()).unwrap();
     assert_eq!(bl.device_dir(), appletb);
+    assert_eq!(
+        discover_primary_backlight_dir(&bl_cfg).as_deref(),
+        Some(intel.as_path())
+    );
+    assert!((read_backlight_level(&intel).unwrap() - 0.5).abs() < 1e-4);
     assert_eq!(bl.max_brightness(), 255);
     assert!(!bl.is_blanked().unwrap());
 
@@ -320,4 +326,48 @@ fn recovery_supervisor_sleep_and_exponential_backoff() {
         sup.on_hardware_error(&err, t1 + Duration::from_secs(2)),
         RecoveryAction::ReacquireNow
     );
+}
+
+#[test]
+fn keyboard_tracker_detects_fn_and_activity() {
+    assert!(matches_keyboard_input("Apple Internal Keyboard", true));
+    assert!(!matches_keyboard_input(
+        "pleamar-dfr virtual keyboard",
+        true
+    ));
+    assert!(!matches_keyboard_input("Apple Internal Keyboard", false));
+
+    let mut tracker = KeyboardStateTracker::default();
+    assert!(!tracker.is_fn_held());
+
+    // Normal key press wakes OLED without flipping Fn
+    let a1 = tracker.process_events(&[raw_ev(1, 0, 1, 30, 1)]);
+    assert_eq!(
+        a1,
+        KeyboardActivity {
+            any_key_activity: true,
+            fn_state_changed: None,
+        }
+    );
+
+    // KEY_FN (0x1d0 = 464) pressed then released
+    let a2 = tracker.process_events(&[raw_ev(2, 0, 1, 0x1d0, 1)]);
+    assert_eq!(
+        a2,
+        KeyboardActivity {
+            any_key_activity: true,
+            fn_state_changed: Some(true),
+        }
+    );
+    assert!(tracker.is_fn_held());
+
+    let a3 = tracker.process_events(&[raw_ev(3, 0, 1, 0x1d0, 0)]);
+    assert_eq!(
+        a3,
+        KeyboardActivity {
+            any_key_activity: false,
+            fn_state_changed: Some(false),
+        }
+    );
+    assert!(!tracker.is_fn_held());
 }

@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex};
 struct IpcSharedState {
     touches: Mutex<VecDeque<TouchEvent>>,
     power: Mutex<(f32, bool)>,
+    fn_held: AtomicBool,
+    fn_pending: Mutex<Option<bool>>,
     disconnected: AtomicBool,
 }
 
@@ -63,6 +65,8 @@ impl IpcClient {
         let state = Arc::new(IpcSharedState {
             touches: Mutex::new(VecDeque::new()),
             power: Mutex::new((brightness, blanked)),
+            fn_held: AtomicBool::new(false),
+            fn_pending: Mutex::new(None),
             disconnected: AtomicBool::new(false),
         });
 
@@ -83,6 +87,12 @@ impl IpcClient {
                         }) => {
                             if let Ok(mut p) = rx_state.power.lock() {
                                 *p = (brightness, blanked);
+                            }
+                        }
+                        Ok(DaemonMessage::FnState(held)) => {
+                            rx_state.fn_held.store(held, Ordering::Release);
+                            if let Ok(mut pending) = rx_state.fn_pending.lock() {
+                                *pending = Some(held);
                             }
                         }
                         Ok(DaemonMessage::Hello { .. } | DaemonMessage::Pong) => {}
@@ -111,6 +121,18 @@ impl IpcClient {
     #[must_use]
     pub fn is_disconnected(&self) -> bool {
         self.state.disconnected.load(Ordering::Acquire)
+    }
+
+    /// Returns the latest hardware `Fn` key state streamed by `pleamar-dfrd`.
+    #[must_use]
+    pub fn fn_held(&self) -> bool {
+        self.state.fn_held.load(Ordering::Acquire)
+    }
+
+    /// Takes the latest `Fn` state change if one arrived since the last poll.
+    #[must_use]
+    pub fn take_fn_changed(&self) -> Option<bool> {
+        self.state.fn_pending.lock().ok().and_then(|mut g| g.take())
     }
 
     fn send(&self, msg: &ClientMessage) -> Result<()> {
