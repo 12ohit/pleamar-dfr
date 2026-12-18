@@ -29,13 +29,13 @@ This plan is broken into small, self-contained **Milestones (M0–M7)** designed
 
 ### M1 — Hardware Abstraction & Preview Simulator (`pleamar-dfr-hal`)
 **Goal:** Define traits for display scanout, touch input, backlight, and key injection, plus a desktop preview backend.
-- [ ] **M1.1:** Define HAL traits:
+- [x] **M1.1:** Define HAL traits:
   - `DisplayBackend` (geometry, native orientation, pixel format, `present_frame(rgba/bgra)`).
   - `TouchInputBackend` (normalized/rotated touch down/move/up events with slot IDs).
   - `BacklightBackend` (get/set brightness, blank/unblank).
   - `KeyEmitter` (emit key press/release for `Esc`, `F1–F12`, media, shortcuts).
-- [ ] **M1.2:** Implement a **Simulator / Preview backend** (renders the Touch Bar strip into a local desktop window or PNG snapshot + mouse-click/drag as touch input + logged key events) so all UI/logic work can be tested without a MacBook.
-- [ ] **M1.3:** Unit tests for coordinate rotation (0°, 90°, 180°, 270°) and pixel buffer packing.
+- [x] **M1.2:** Implement a **Simulator / Preview backend** (renders the Touch Bar strip into a local desktop window or PNG snapshot + mouse-click/drag as touch input + logged key events) so all UI/logic work can be tested without a MacBook.
+- [x] **M1.3:** Unit tests for coordinate rotation (0°, 90°, 180°, 270°) and pixel buffer packing.
 - **Gate:** `cargo test` passes; simulator opens/renders a test strip and logs simulated touch/key events.
 
 ### M2 — Pleamar Offscreen `wgpu` Renderer & `.plm` Scene Host (`pleamar-dfr-render`)

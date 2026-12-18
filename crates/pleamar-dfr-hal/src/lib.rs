@@ -1,3 +1,69 @@
 //! Hardware abstraction layer (`DisplayBackend`, `TouchInputBackend`,
-//! `BacklightBackend`, `KeyEmitter`) and desktop preview simulator for
-//! hardware-free Touch Bar development (Milestone M1).
+//! `BacklightBackend`, `KeyEmitter`), coordinate/pixel transforms, and a
+//! desktop preview simulator for hardware-free Touch Bar development.
+
+pub mod geometry;
+pub mod png;
+pub mod simulator;
+pub mod traits;
+
+pub use geometry::{
+    DisplayGeometry, Orientation, PixelFormat, convert_pixel, map_logical_to_physical_norm,
+    map_physical_to_logical, map_physical_to_logical_norm, transform_frame, transform_frame_to_vec,
+};
+pub use simulator::{LoggedKeyEvent, SimulatorBackend, SimulatorConfig, render_kado_test_strip};
+pub use traits::{
+    BacklightBackend, DisplayBackend, FrameSlice, KeyAction, KeyCode, KeyEmitter, TouchEvent,
+    TouchInputBackend, TouchPhase,
+};
+
+use std::fmt;
+
+/// Unified error type returned by HAL backends and frame/coordinate helpers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HalError {
+    /// Input buffer or target buffer dimensions/size do not match expected geometry.
+    InvalidBufferSize { expected: usize, actual: usize },
+    /// Frame dimensions do not match the configured display geometry.
+    DimensionMismatch {
+        expected: (u32, u32),
+        actual: (u32, u32),
+    },
+    /// Brightness or normalized coordinate was out of valid range or non-finite.
+    InvalidValue(String),
+    /// Underlying I/O or backend failure.
+    Io(String),
+}
+
+impl fmt::Display for HalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidBufferSize { expected, actual } => {
+                write!(
+                    f,
+                    "invalid buffer size: expected {expected} bytes, got {actual}"
+                )
+            }
+            Self::DimensionMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "dimension mismatch: expected {}x{}, got {}x{}",
+                    expected.0, expected.1, actual.0, actual.1
+                )
+            }
+            Self::InvalidValue(msg) => write!(f, "invalid value: {msg}"),
+            Self::Io(msg) => write!(f, "hal I/O error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for HalError {}
+
+impl From<std::io::Error> for HalError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err.to_string())
+    }
+}
+
+/// Convenience result alias for HAL operations.
+pub type Result<T> = std::result::Result<T, HalError>;

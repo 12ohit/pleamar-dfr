@@ -7,8 +7,8 @@
 
 ## Current Status
 
-- **Phase:** Milestone M0 complete (`M0.1`–`M0.3`)
-- **Next Up:** `M1.1` — Define HAL traits (`DisplayBackend`, `TouchInputBackend`, `BacklightBackend`, `KeyEmitter`) in `pleamar-dfr-hal`, followed by `M1.2` desktop preview simulator and `M1.3` rotation/packing tests.
+- **Phase:** Milestone M1 complete (`M1.1`–`M1.3`)
+- **Next Up:** `M2.1` — Wire `k4ditano/pleamar` into `pleamar-dfr-render`, implement offscreen `wgpu` `Platform`/`Frames` host, frame rotation/readback, and touch hit-test forwarding.
 - **GitHub Status:** Pending user setup of `gh` CLI and license decision (`LICENSING.md`).
 
 ---
@@ -18,7 +18,7 @@
 | Milestone | Description | Status | Notes |
 | :--- | :--- | :--- | :--- |
 | **M0** | Repo bootstrap & Pleamar upstream audit | `[x]` Done | Consumes `k4ditano/pleamar` via `Platform` + `gpu::Frames` traits |
-| **M1** | HAL traits + desktop preview simulator | `[ ]` Not started | Enables hardware-free dev & testing |
+| **M1** | HAL traits + desktop preview simulator | `[x]` Done | Zero-dep HAL traits, transforms, PNG encoder & `preview_strip` example |
 | **M2** | Pleamar offscreen `wgpu` renderer + `.plm` host | `[ ]` Not started | Core rendering & rotation pipeline |
 | **M3** | Linux DRM/KMS + `evdev`/`libinput` + `uinput` | `[ ]` Not started | Real Touch Bar hardware support |
 | **M4** | Privilege split (`pleamar-dfrd` <-> session IPC) | `[ ]` Not started | System/TTY fallback + user `.plm` config |
@@ -32,7 +32,7 @@
 
 | Target | Display Driver | Touch Input | Backlight | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Desktop Simulator (Dev)** | Window / PNG offscreen | Simulated mouse/CLI | Simulated | `[ ]` Planned (M1) |
+| **Desktop Simulator (Dev)** | Window / PNG offscreen | Simulated mouse/CLI | Simulated | `[x]` Working (M1) |
 | **Apple Silicon (M1/M2 Asahi)** | `adp` / DRM | `apple_z2` (`evdev`/`libinput`) | sysfs backlight | `[ ]` Untested |
 | **Intel T2 (2018–2020)** | `appletbdrm` (`apple_bce`) | `hid_appletb_kbd` / HID | `hid_appletb_bl` | `[ ]` Untested |
 | **Intel T1 (2016–2017)** | `appletbdrm` (out-of-tree) | `hid-multitouch` (iBridge) | sysfs / HID feature | `[ ]` Untested |
@@ -56,3 +56,12 @@
 - Locked integration strategy in `ARCHITECTURE.md` (Section 6): consume `k4ditano/pleamar` directly as a Cargo git dependency (`default-features = false, features = ["luau"]`) inside `pleamar-dfr-render` with no fork required.
 - Verified `cargo check --workspace`, `cargo clippy --workspace --all-targets`, and `cargo test --workspace` pass with zero warnings.
 - **Next Session Handoff:** Begin `M1` in `crates/pleamar-dfr-hal` — define HAL traits (`DisplayBackend`, `TouchInputBackend`, `BacklightBackend`, `KeyEmitter`), implement pixel packing + 0°/90°/180°/270° rotation helpers, and build the desktop preview simulator.
+
+### 2026-12-18 — Session 2 (M1: HAL Traits, Transforms & Preview Simulator)
+- Implemented `crates/pleamar-dfr-hal`:
+  - `traits.rs`: `DisplayBackend`, `TouchInputBackend`, `BacklightBackend`, `KeyEmitter`, `FrameSlice`, `TouchEvent`, `KeyCode`, `KeyAction`.
+  - `geometry.rs`: `Orientation` (0°/90°/180°/270°), `PixelFormat` (`Rgba8888`, `Bgra8888`, `Xrgb8888`, `Argb8888`), `DisplayGeometry` (with `macbook_intel_2170x60` & `apple_silicon_2008x64` presets), `transform_frame`, and inverse touch coordinate mapping (`map_physical_to_logical*`).
+  - `png.rs`: Zero-dependency pure-Rust 8-bit RGBA PNG encoder (multi-block stored DEFLATE + CRC32 + Adler32).
+  - `simulator.rs` & `examples/preview_strip.rs`: `SimulatorBackend` implementing all 4 HAL traits with PNG snapshot export, physical/logical touch queuing, backlight state history, key logging, and a Kado-styled OLED Touch Bar test strip renderer.
+- Verified 7 integration tests in `crates/pleamar-dfr-hal/tests/hal_tests.rs`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo run -p pleamar-dfr-hal --example preview_strip`.
+- **Next Session Handoff:** Begin `M2` in `crates/pleamar-dfr-render` — add `pleamar` git dependency (`default-features = false, features = ["luau"]`), implement `pleamar::Platform` + `pleamar::Frames` offscreen `wgpu` host, and render a live `.plm` Touch Bar scene into `SimulatorBackend`.
