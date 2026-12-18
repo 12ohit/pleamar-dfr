@@ -1,0 +1,8 @@
+[package]
+name = "pleamar-dfr-hw"
+version.workspace = true
+edition.workspace = true
+description = "Linux DRM/KMS scanout, evdev/libinput touch, sysfs backlight, and uinput backend"
+
+[dependencies]
+# Added in M3: pleamar-dfr-hal

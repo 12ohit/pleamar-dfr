@@ -1,0 +1,8 @@
+[package]
+name = "pleamar-dfr-render"
+version.workspace = true
+edition.workspace = true
+description = "Offscreen wgpu SDF + Pleamar (.plm / Luau / springs) host and pixel rotation"
+
+[dependencies]
+# Added as milestones progress: pleamar-dfr-hal (M2), pleamar (M2)

@@ -1,0 +1,10 @@
+/target/
+**/*.rs.bk
+*.swp
+*.swo
+*~
+.DS_Store
+scratch/
+*.png
+!docs/**/*.png
+!themes/**/*.png

@@ -1,0 +1,8 @@
+[package]
+name = "pleamar-dfrd"
+version.workspace = true
+edition.workspace = true
+description = "Privileged hardware bridge daemon for MacBook Touch Bar on Linux"
+
+[dependencies]
+# Added in M3/M4: pleamar-dfr-hal, pleamar-dfr-hw, pleamar-dfr-ipc

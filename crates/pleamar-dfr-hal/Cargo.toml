@@ -1,0 +1,7 @@
+[package]
+name = "pleamar-dfr-hal"
+version.workspace = true
+edition.workspace = true
+description = "Hardware abstraction traits and desktop preview simulator for pleamar-dfr"
+
+[dependencies]

@@ -1,0 +1,8 @@
+[package]
+name = "pleamar-dfr-ipc"
+version.workspace = true
+edition.workspace = true
+description = "Shared Unix socket / memfd frame and event IPC protocol for pleamar-dfr"
+
+[dependencies]
+# Added in M4: pleamar-dfr-hal

@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/pleamar-dfr-hal",
+    "crates/pleamar-dfr-render",
+    "crates/pleamar-dfr-hw",
+    "crates/pleamar-dfr-ipc",
+    "crates/pleamar-dfrd",
+    "crates/pleamar-dfr",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# Final license and repository URL pending selection (see LICENSING.md)
+
+# Internal workspace dependencies will be uncommented as milestones M1–M4 wire crates together:
+# [workspace.dependencies]
+# pleamar-dfr-hal = { path = "crates/pleamar-dfr-hal" }
+# pleamar-dfr-render = { path = "crates/pleamar-dfr-render" }
+# pleamar-dfr-hw = { path = "crates/pleamar-dfr-hw" }
+# pleamar-dfr-ipc = { path = "crates/pleamar-dfr-ipc" }
