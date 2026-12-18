@@ -1,0 +1,54 @@
+# Maintainer: pleamar-dfr contributors
+pkgname=pleamar-dfr-git
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Declarative MacBook Touch Bar customizer for Linux powered by Pleamar"
+arch=('x86_64' 'aarch64')
+url="https://github.com/pleamar-dfr/pleamar-dfr"
+license=('BSD-3-Clause')
+depends=('fontconfig' 'wayland' 'vulkan-icd-loader')
+makedepends=('cargo' 'git' 'clang' 'pkgconf')
+optdepends=(
+  'wireplumber: PipeWire audio volume and mute controls (wpctl)'
+  'brightnessctl: primary display brightness control'
+)
+provides=('pleamar-dfr' 'pleamar-dfrd')
+conflicts=('pleamar-dfr')
+source=("git+${url}.git")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/pleamar-dfr"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "${srcdir}/pleamar-dfr"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --bin pleamar-dfrd --bin pleamar-dfr
+}
+
+check() {
+  cd "${srcdir}/pleamar-dfr"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "${srcdir}/pleamar-dfr"
+  install -Dm755 target/release/pleamar-dfrd "${pkgdir}/usr/bin/pleamar-dfrd"
+  install -Dm755 target/release/pleamar-dfr "${pkgdir}/usr/bin/pleamar-dfr"
+
+  install -Dm644 systemd/99-pleamar-dfr.rules "${pkgdir}/usr/lib/udev/rules.d/99-pleamar-dfr.rules"
+  install -Dm644 systemd/pleamar-dfrd.service "${pkgdir}/usr/lib/systemd/system/pleamar-dfrd.service"
+  install -Dm644 systemd/pleamar-dfr.service "${pkgdir}/usr/lib/systemd/user/pleamar-dfr.service"
+
+  install -Dm644 themes/kado-default/touchbar.plm "${pkgdir}/usr/share/pleamar-dfr/themes/kado-default/touchbar.plm"
+  install -Dm644 themes/kado-default/touchbar.luau "${pkgdir}/usr/share/pleamar-dfr/themes/kado-default/touchbar.luau"
+
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  install -Dm644 docs/hardware-setup.md "${pkgdir}/usr/share/doc/${pkgname}/hardware-setup.md"
+  install -Dm644 docs/authoring-plm.md "${pkgdir}/usr/share/doc/${pkgname}/authoring-plm.md"
+}

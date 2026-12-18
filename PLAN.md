@@ -79,12 +79,12 @@ This plan is broken into small, self-contained **Milestones (M0–M7)** designed
 
 ### M6 — Packaging, Hardware Compatibility Guide & Documentation
 **Goal:** Make the project easy for Intel T1, Intel T2, and Asahi M1/M2 Linux users to install and configure.
-- [ ] **M6.1:** Hardware setup & troubleshooting docs covering:
+- [x] **M6.1:** Hardware setup & troubleshooting docs covering:
   - Asahi Linux (M1/M2)
   - `t2linux` (Intel T2 2018–2020)
   - Intel T1 (2016–2017, documenting required `sunplex07/appletbdrm` / `t1-touchbar` / `ibridge-switcher` kernel prerequisites)
-- [ ] **M6.2:** `.plm` authoring guide for Touch Bar widgets (dimensions, touch gestures, Kado tokens, Luau API).
-- [ ] **M6.3:** Packaging files (Arch `PKGBUILD` / Fedora COPR spec / Nix flake or Cargo install instructions).
+- [x] **M6.2:** `.plm` authoring guide for Touch Bar widgets (dimensions, touch gestures, Kado tokens, Luau API).
+- [x] **M6.3:** Packaging files (Arch `PKGBUILD` / Fedora COPR spec / Nix flake or Cargo install instructions).
 
 ### M7 — License Selection & GitHub Publication
 **Goal:** Finalize licensing, clean up repository metadata, and publish to GitHub via `gh`.

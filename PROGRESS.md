@@ -7,8 +7,8 @@
 
 ## Current Status
 
-- **Phase:** Milestone M5 complete (`M5.1`–`M5.2`)
-- **Next Up:** `M6.1`–`M6.3` — Hardware setup docs (Asahi M1/M2, `t2linux`, Intel T1 `appletbdrm` / `ibridge-switcher`), `.plm` Touch Bar authoring guide, and packaging files.
+- **Phase:** Milestone M6 complete (`M6.1`–`M6.3`)
+- **Next Up:** `M7.1`–`M7.3` — Finalize repository license (`LICENSING.md`), add CI workflow, and publish to GitHub via `gh`.
 - **GitHub Status:** Pending user setup of `gh` CLI and license decision (`LICENSING.md`).
 
 ---
@@ -23,7 +23,7 @@
 | **M3** | Linux DRM/KMS + `evdev`/`libinput` + `uinput` | `[x]` Done (mocked) | UAPI backend complete & tested via mocks; real T1/T2/Asahi hardware run pending |
 | **M4** | Privilege split (`pleamar-dfrd` <-> session IPC) | `[x]` Done | IPC, fallback strip (`Esc`+`Fn`), `udev`/`systemd`, OLED pixel shift & idle power |
 | **M5** | Desktop integrations + Kado default `.plm` theme | `[x]` Done | `KEY_FN` layer, adaptive brightness, MPRIS/PipeWire/window + `themes/kado-default/` |
-| **M6** | Hardware docs (T1/T2/Asahi) & packaging | `[ ]` Not started | Include T1 out-of-tree driver prerequisites |
+| **M6** | Hardware docs (T1/T2/Asahi) & packaging | `[x]` Done | Docs in `docs/`; Arch, Fedora, and Nix manifests added |
 | **M7** | Finalize license & publish to GitHub | `[ ]` Not started | Wait for user's `gh` setup + license choice |
 
 ---
@@ -107,3 +107,10 @@
 - Updated `pleamar-dfr` to fall back cleanly to `/usr/share/pleamar-dfr/themes/kado-default/touchbar.plm` / `./themes/kado-default/touchbar.plm`.
 - Verified **27** workspace tests (`cargo test --workspace --offline`), `cargo clippy -- -D warnings`, and rendered `themes/kado-default/touchbar.plm` live into `SimulatorBackend` (visually inspected PNG showing live clock, battery, brightness, MPRIS, and app strip).
 - **Next Session Handoff:** Begin `M6` — write hardware setup docs (`docs/` for Asahi M1/M2, Intel T2, Intel T1), `.plm` Touch Bar widget authoring guide, and packaging manifests (`PKGBUILD`, Nix flake, etc.).
+
+### Session 7 — M6 Complete (Hardware Docs, Authoring Guide & Packaging)
+- **What changed:**
+  - Added hardware setup and troubleshooting guide (`docs/hardware-setup.md`) covering Asahi M1/M2 (`adp`/`apple_z2`), `t2linux` Intel T2 (`apple_bce`/`appletbdrm`/`hid_appletb_kbd`/`hid_appletb_bl`), Intel T1 (`sunplex07/appletbdrm`/`t1-touchbar`/`ibridge-switcher`), `udev`/`systemd` setup, OLED burn-in mitigation flags, and `--simulator`/`--check` diagnostics (`M6.1`).
+  - Added `.plm` Touch Bar authoring guide (`docs/authoring-plm.md`) covering `2170x60` & `2008x64` sizing, Kado palette tokens, `zone box` touch targets & sliders, `fact fn_held`, `dfr_action` key/shortcut emission, and Luau `sys.watch`/`sys.call` providers (`M6.2`).
+  - Added packaging files for Arch (`packaging/arch/PKGBUILD`), Fedora RPM (`packaging/fedora/pleamar-dfr.spec`), and Nix (`flake.nix`), plus updated `README.md` with Cargo build/install and service enablement instructions (`M6.3`).
+- **Next Session Handoff:** Begin `M7` — confirm license choice from `LICENSING.md`, add `LICENSE` and CI checks, and publish to GitHub via `gh`.
