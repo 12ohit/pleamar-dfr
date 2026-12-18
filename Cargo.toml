@@ -12,7 +12,8 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-# Final license and repository URL pending selection (see LICENSING.md)
+license = "GPL-3.0-or-later"
+repository = "https://github.com/12ohit/pleamar-dfr"
 
 [workspace.dependencies]
 pleamar-dfr-hal = { path = "crates/pleamar-dfr-hal" }

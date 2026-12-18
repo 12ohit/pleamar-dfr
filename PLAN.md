@@ -88,6 +88,6 @@ This plan is broken into small, self-contained **Milestones (M0–M7)** designed
 
 ### M7 — License Selection & GitHub Publication
 **Goal:** Finalize licensing, clean up repository metadata, and publish to GitHub via `gh`.
-- [ ] **M7.1:** Review `LICENSING.md` and select final license (ensuring compatibility with `k4ditano/pleamar` BSD-3-Clause and any embedded icons/assets).
-- [ ] **M7.2:** Add `LICENSE` (and `NOTICE` if needed), CI workflow (`.github/workflows/ci.yml` for `cargo fmt`, `clippy`, `test`), and screenshots/demos.
-- [ ] **M7.3:** Create GitHub repository and push via `gh`.
+- [x] **M7.1:** Review `LICENSING.md` and select final license (ensuring compatibility with `k4ditano/pleamar` BSD-3-Clause and any embedded icons/assets).
+- [x] **M7.2:** Add `LICENSE` (and `NOTICE` if needed), CI workflow (`.github/workflows/ci.yml` for `cargo fmt`, `clippy`, `test`), and screenshots/demos.
+- [x] **M7.3:** Create GitHub repository and push via `gh`.

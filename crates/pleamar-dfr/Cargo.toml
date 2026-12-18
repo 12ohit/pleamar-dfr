@@ -2,6 +2,8 @@
 name = "pleamar-dfr"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "User-session Pleamar Touch Bar daemon and desktop integrations"
 
 [dependencies]

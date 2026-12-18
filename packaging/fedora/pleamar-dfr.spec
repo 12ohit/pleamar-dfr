@@ -3,8 +3,8 @@ Version:        0.1.0
 Release:        1%{?dist}
 Summary:        Declarative MacBook Touch Bar customizer for Linux powered by Pleamar
 
-License:        BSD-3-Clause
-URL:            https://github.com/pleamar-dfr/pleamar-dfr
+License:        GPL-3.0-or-later
+URL:            https://github.com/12ohit/pleamar-dfr
 Source0:        %{name}-%{version}.tar.gz
 
 BuildRequires:  cargo >= 1.85
@@ -51,6 +51,7 @@ install -Dm644 themes/kado-default/touchbar.luau %{buildroot}%{_datadir}/pleamar
 %systemd_postun_with_restart pleamar-dfrd.service
 
 %files
+%license LICENSE NOTICE
 %doc README.md docs/hardware-setup.md docs/authoring-plm.md
 %{_bindir}/pleamar-dfrd
 %{_bindir}/pleamar-dfr

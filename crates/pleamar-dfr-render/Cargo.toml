@@ -2,6 +2,8 @@
 name = "pleamar-dfr-render"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Offscreen wgpu SDF + Pleamar (.plm / Luau / springs) host and pixel rotation"
 
 [dependencies]

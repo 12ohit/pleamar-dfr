@@ -42,6 +42,13 @@
             install -Dm644 themes/kado-default/touchbar.plm $out/share/pleamar-dfr/themes/kado-default/touchbar.plm
             install -Dm644 themes/kado-default/touchbar.luau $out/share/pleamar-dfr/themes/kado-default/touchbar.luau
           '';
+
+          meta = with pkgs.lib; {
+            description = "Declarative MacBook Touch Bar customizer for Linux powered by Pleamar";
+            homepage = "https://github.com/12ohit/pleamar-dfr";
+            license = licenses.gpl3Plus;
+            platforms = systems;
+          };
         };
       });
 

@@ -2,7 +2,9 @@
 
 A Rust-based, declarative MacBook Touch Bar customizer for Linux (Intel T1, Intel T2, and Apple Silicon M1/M2) powered by [Pleamar](https://github.com/k4ditano/pleamar) (`.plm` scene language, Luau logic, spring physics animations, and `wgpu` SDF rendering) via direct DRM/KMS scanout.
 
-> **Status:** Milestones `M0`–`M6` complete (`M7` licensing & GitHub release pending). See [PLAN.md](PLAN.md) and [PROGRESS.md](PROGRESS.md) for the roadmap.
+> **Status:** Milestones `M0`–`M7` complete, licensed under **GPL-3.0-or-later**. Hardware testing on Apple Silicon M1/M2, Intel T2, and Intel T1 machines is tracked in [PROGRESS.md](PROGRESS.md).
+
+![Kado Default Touch Bar Preview](docs/assets/kado-default-preview.png)
 
 ## Architecture Overview
 
@@ -47,8 +49,8 @@ systemctl --user enable --now pleamar-dfr.service
 ### Desktop Simulator Preview (No Touch Bar Hardware Required)
 
 ```bash
-cargo run -p pleamar-dfrd -- --simulator --snapshot /tmp/touchbar-sim.ppm
-cargo run -p pleamar-dfr -- --check
+cargo run -p pleamar-dfrd -- --simulator --snapshot /tmp/touchbar-sim.png
+cargo run -p pleamar-dfr -- --check themes/kado-default/touchbar.plm
 ```
 
 ## Building & Testing
@@ -66,4 +68,6 @@ cargo test --workspace
 - [PLAN.md](PLAN.md) — Milestone plan (`M0`–`M7`)
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Technical architecture and Pleamar integration design
 - [PROGRESS.md](PROGRESS.md) — Current implementation status and session log
+- [LICENSE](LICENSE) — GNU General Public License v3.0 (`GPL-3.0-or-later`)
+- [NOTICE](NOTICE) — Third-party attributions (`k4ditano/pleamar` BSD-3-Clause, `AsahiLinux/tiny-dfr`, and crate dependencies)
 - [LICENSING.md](LICENSING.md) — Licensing analysis and upstream compatibility notes

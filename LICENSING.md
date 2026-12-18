@@ -31,6 +31,8 @@ Before publishing `pleamar-dfr` to GitHub, we need to choose a license that is c
 
 ---
 
+> **Selected License:** `GPL-3.0-or-later` (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+
 ## 3. Summary Recommendation
 
 - Pick **BSD 3-Clause** if you want seamless two-way code sharing with `k4ditano/pleamar`.

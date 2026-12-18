@@ -1,0 +1,31 @@
+pleamar-dfr
+Copyright (C) 2026 pleamar-dfr contributors
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+See the LICENSE file for the full text of the GNU General Public License v3.0.
+
+================================================================================
+Third-Party Notices & Ecosystem Attributions
+================================================================================
+
+1. Pleamar (https://github.com/k4ditano/pleamar)
+   License: BSD 3-Clause License
+   Copyright (c) 2026, Abel
+   Used as a library dependency (`pleamar`) providing the `.plm` declarative
+   scene compiler, Luau sandboxed scripting host, spring physics engine, and
+   `wgpu` SDF rendering pipeline.
+
+2. tiny-dfr (https://github.com/AsahiLinux/tiny-dfr)
+   License: MIT (code) / Apache-2.0 (assets)
+   Used strictly as hardware and kernel interface documentation/inspiration for
+   Linux Touch Bar DRM/KMS scanout (`appletbdrm`, `adp`), `evdev` coordinate
+   un-rotation, and `/sys/class/backlight` behavior.
+
+3. Rust Crate Dependencies
+   Transitive Rust crate dependencies fetched via Cargo remain under their
+   respective upstream licenses (primarily MIT, Apache-2.0, and BSD-3-Clause),
+   all compatible with redistribution of `pleamar-dfr` under GPL-3.0-or-later.

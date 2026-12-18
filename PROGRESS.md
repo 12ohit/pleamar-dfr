@@ -7,9 +7,9 @@
 
 ## Current Status
 
-- **Phase:** Milestone M6 complete (`M6.1`–`M6.3`)
-- **Next Up:** `M7.1`–`M7.3` — Finalize repository license (`LICENSING.md`), add CI workflow, and publish to GitHub via `gh`.
-- **GitHub Status:** Pending user setup of `gh` CLI and license decision (`LICENSING.md`).
+- **Phase:** Milestone M7 complete (`M7.1`–`M7.3`)
+- **Next Up:** On-device hardware verification across Apple Silicon M1/M2 (Asahi), Intel T2 (`t2linux`), and Intel T1 (`sunplex07/appletbdrm`).
+- **GitHub Status:** Published publicly at `https://github.com/12ohit/pleamar-dfr` under `GPL-3.0-or-later`.
 
 ---
 
@@ -24,7 +24,7 @@
 | **M4** | Privilege split (`pleamar-dfrd` <-> session IPC) | `[x]` Done | IPC, fallback strip (`Esc`+`Fn`), `udev`/`systemd`, OLED pixel shift & idle power |
 | **M5** | Desktop integrations + Kado default `.plm` theme | `[x]` Done | `KEY_FN` layer, adaptive brightness, MPRIS/PipeWire/window + `themes/kado-default/` |
 | **M6** | Hardware docs (T1/T2/Asahi) & packaging | `[x]` Done | Docs in `docs/`; Arch, Fedora, and Nix manifests added |
-| **M7** | Finalize license & publish to GitHub | `[ ]` Not started | Wait for user's `gh` setup + license choice |
+| **M7** | Finalize license & publish to GitHub | `[x]` Done | `GPL-3.0-or-later`, `NOTICE`, CI workflow, preview PNG & `12ohit/pleamar-dfr` |
 
 ---
 
@@ -114,3 +114,11 @@
   - Added `.plm` Touch Bar authoring guide (`docs/authoring-plm.md`) covering `2170x60` & `2008x64` sizing, Kado palette tokens, `zone box` touch targets & sliders, `fact fn_held`, `dfr_action` key/shortcut emission, and Luau `sys.watch`/`sys.call` providers (`M6.2`).
   - Added packaging files for Arch (`packaging/arch/PKGBUILD`), Fedora RPM (`packaging/fedora/pleamar-dfr.spec`), and Nix (`flake.nix`), plus updated `README.md` with Cargo build/install and service enablement instructions (`M6.3`).
 - **Next Session Handoff:** Begin `M7` — confirm license choice from `LICENSING.md`, add `LICENSE` and CI checks, and publish to GitHub via `gh`.
+
+### Session 8 — M7 Complete (GPL-3.0-or-later, CI, Screenshot & GitHub Publication)
+- **What changed:**
+  - Selected **GPL-3.0-or-later** (`M7.1`), added canonical GNU GPL v3 text in `LICENSE`, added third-party attribution in `NOTICE`, and set `license = "GPL-3.0-or-later"` / `repository = "https://github.com/12ohit/pleamar-dfr"` in `Cargo.toml`, `crates/*/Cargo.toml`, `packaging/arch/PKGBUILD`, `packaging/fedora/pleamar-dfr.spec`, and `flake.nix`.
+  - Added GitHub Actions CI workflow (`.github/workflows/ci.yml`) running `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace` (`M7.2`).
+  - Captured a live Kado default Touch Bar screenshot (`docs/assets/kado-default-preview.png`) from `pleamar-dfrd --simulator` + `pleamar-dfr` and linked it in `README.md`.
+  - Scrubbed commit authorship to `12ohit <53574579+12ohit@users.noreply.github.com>`, audited the repository for personal data, and published publicly to `https://github.com/12ohit/pleamar-dfr` (`M7.3`).
+- **Next Session Handoff:** Hardware testing on Asahi Linux (M1/M2), `t2linux` (Intel T2), and Intel T1 (`sunplex07/appletbdrm`).

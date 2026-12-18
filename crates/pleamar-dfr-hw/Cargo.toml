@@ -2,6 +2,8 @@
 name = "pleamar-dfr-hw"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Linux DRM/KMS scanout, evdev/libinput touch, sysfs backlight, and uinput backend"
 
 [dependencies]
