@@ -7,8 +7,8 @@
 
 ## Current Status
 
-- **Phase:** Milestone M2 complete (`M2.1`–`M2.5`)
-- **Next Up:** `M3.1` — Linux DRM/KMS dumb-buffer discovery & scanout, `evdev`/`libinput` touch input, sysfs backlight, and `uinput` virtual keyboard in `pleamar-dfr-hw`.
+- **Phase:** Milestone M3 complete (`M3.1`–`M3.5`, mocked integration suite passing; physical MacBook hardware testing pending)
+- **Next Up:** `M4.1` — Unix socket / `memfd` IPC protocol (`pleamar-dfr-ipc`), privileged daemon (`pleamar-dfrd`) with TTY/greeter fallback strip, user-session agent (`pleamar-dfr`), and `udev`/`systemd` units.
 - **GitHub Status:** Pending user setup of `gh` CLI and license decision (`LICENSING.md`).
 
 ---
@@ -20,7 +20,7 @@
 | **M0** | Repo bootstrap & Pleamar upstream audit | `[x]` Done | Consumes `k4ditano/pleamar` via `Platform` + `gpu::Frames` traits |
 | **M1** | HAL traits + desktop preview simulator | `[x]` Done | Zero-dep HAL traits, transforms, PNG encoder & `preview_strip` example |
 | **M2** | Pleamar offscreen `wgpu` renderer + `.plm` host | `[x]` Done | Live `.plm` + Luau + `wgpu` SDF strip verified in `SimulatorBackend` |
-| **M3** | Linux DRM/KMS + `evdev`/`libinput` + `uinput` | `[ ]` Not started | Real Touch Bar hardware support |
+| **M3** | Linux DRM/KMS + `evdev`/`libinput` + `uinput` | `[x]` Done (mocked) | UAPI backend complete & tested via mocks; real T1/T2/Asahi hardware run pending |
 | **M4** | Privilege split (`pleamar-dfrd` <-> session IPC) | `[ ]` Not started | System/TTY fallback + user `.plm` config |
 | **M5** | Desktop integrations + Kado default `.plm` theme | `[ ]` Not started | MPRIS, PipeWire, active app IPC |
 | **M6** | Hardware docs (T1/T2/Asahi) & packaging | `[ ]` Not started | Include T1 out-of-tree driver prerequisites |
@@ -75,3 +75,13 @@
 - Added Kado-styled sample scene (`examples/touchbar_sample.plm` + `examples/touchbar_sample.luau`), `examples/live_render.rs`, and 4 unit/validation tests in `tests/render_tests.rs`.
 - Verified live Vulkan offscreen rendering (`2170x60` -> rotated `60x2170 Xrgb8888`) and simulated touch reactions (`Esc` and `PlayPause`) in `SimulatorBackend`, visually inspected output PNG.
 - **Next Session Handoff:** Begin `M3` in `crates/pleamar-dfr-hw` — implement Linux DRM/KMS discovery & dumb-buffer scanout (`appletbdrm` / `adp`), `evdev` multitouch input, `/sys/class/backlight`, `/dev/uinput` virtual keyboard, and suspend/resume recovery.
+
+### 2026-12-18 — Session 4 (M3: Linux DRM/KMS, `evdev`, Backlight, `uinput`, and Recovery)
+- Implemented `crates/pleamar-dfr-hw` using direct Linux kernel UAPI over `libc` (zero extra C library build headers required):
+  - `drm.rs`: `/dev/dri/card*` discovery (`appletbdrm`, `adp`), master acquisition, double-buffered `DRM_FORMAT_XRGB8888` dumb buffers (`CREATE_DUMB`/`ADDFB2`/`MAP_DUMB`), `DIRTYFB` damage clipping, `PAGE_FLIP` with `SETCRTC` fallback, and aspect-ratio orientation inference.
+  - `evdev.rs`: `/dev/input/event*` Touch Bar matching (protecting MacBook trackpads/mice), optional `EVIOCGRAB`, and Type-B multitouch `MtStateMachine` (`ABS_MT_SLOT`/`TRACKING_ID`/`POSITION_X`/`POSITION_Y`, `SYN_REPORT`, `SYN_DROPPED` -> `Cancel`) with un-rotation.
+  - `backlight.rs`: `/sys/class/backlight/*` discovery, brightness/bl_power control, and `OledPowerManager` smooth idle dimming + burn-in blanking + instant activity wake.
+  - `uinput.rs`: `/dev/uinput` persistent virtual keyboard (`Esc`, `F1–F24`, media, brightness, modifiers, `RawEvdev`).
+  - `recovery.rs`: `RecoverySupervisor` for `PrepareForSleep` suspend/resume and exponential-backoff hotplug re-acquisition.
+- Verified 7 mocked hardware integration tests in `crates/pleamar-dfr-hw/tests/hw_tests.rs` and `cargo clippy --workspace --all-targets --offline -- -D warnings`.
+- **Next Session Handoff:** Begin `M4` — design `pleamar-dfr-ipc`, implement `pleamar-dfrd` (with TTY/login fallback strip) and `pleamar-dfr` (user-session agent), and add `udev` + `systemd` unit files.

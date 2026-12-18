@@ -2261,6 +2261,10 @@ version = "0.1.0"
 [[package]]
 name = "pleamar-dfr-hw"
 version = "0.1.0"
+dependencies = [
+ "libc",
+ "pleamar-dfr-hal",
+]
 
 [[package]]
 name = "pleamar-dfr-ipc"

@@ -49,11 +49,11 @@ This plan is broken into small, self-contained **Milestones (M0–M7)** designed
 
 ### M3 — Linux DRM/KMS + `evdev`/`libinput` + `uinput` Hardware Backend (`pleamar-dfr-hw`)
 **Goal:** Run on real Touch Bar hardware across Intel T1, Intel T2, and Apple Silicon.
-- [ ] **M3.1:** **DRM Discovery & Scanout:** Enumerate `/dev/dri/card*`, identify the Touch Bar connector/driver (`appletbdrm`, `adp`, or configured card/connector), allocate DRM dumb buffers (`DRM_IOCTL_MODE_CREATE_DUMB`), and implement double-buffered `page_flip` / `dirtyfb`.
-- [ ] **M3.2:** **Touch Input Discovery:** Enumerate `evdev`/`libinput` devices via `udev` / device name / product IDs (supporting Apple Silicon `apple_z2`, T2 HID multitouch, T1 `hid-multitouch`), grab/read multitouch slots without interfering with the main trackpad.
-- [ ] **M3.3:** **Backlight & OLED Power Management:** Discover `/sys/class/backlight/*`, implement smooth idle dimming, blanking (burn-in protection), and instant wake on touch or keyboard activity.
-- [ ] **M3.4:** **Virtual Keyboard (`uinput`):** Create a persistent virtual keyboard device emitting `Esc`, `F1–F12`, media, brightness, and custom key combinations.
-- [ ] **M3.5:** **Suspend/Resume & Hotplug Recovery:** Gracefully re-acquire DRM/input/backlight handles after S3/s2idle sleep (critical on Intel T1/T2 USB/BCE links).
+- [x] **M3.1:** **DRM Discovery & Scanout:** Enumerate `/dev/dri/card*`, identify the Touch Bar connector/driver (`appletbdrm`, `adp`, or configured card/connector), allocate DRM dumb buffers (`DRM_IOCTL_MODE_CREATE_DUMB`), and implement double-buffered `page_flip` / `dirtyfb`.
+- [x] **M3.2:** **Touch Input Discovery:** Enumerate `evdev`/`libinput` devices via `udev` / device name / product IDs (supporting Apple Silicon `apple_z2`, T2 HID multitouch, T1 `hid-multitouch`), grab/read multitouch slots without interfering with the main trackpad.
+- [x] **M3.3:** **Backlight & OLED Power Management:** Discover `/sys/class/backlight/*`, implement smooth idle dimming, blanking (burn-in protection), and instant wake on touch or keyboard activity.
+- [x] **M3.4:** **Virtual Keyboard (`uinput`):** Create a persistent virtual keyboard device emitting `Esc`, `F1–F12`, media, brightness, and custom key combinations.
+- [x] **M3.5:** **Suspend/Resume & Hotplug Recovery:** Gracefully re-acquire DRM/input/backlight handles after S3/s2idle sleep (critical on Intel T1/T2 USB/BCE links).
 - **Gate:** Tested on at least one physical Touch Bar MacBook (or mocked DRM/evdev integration test suite); displays `.plm` scene on the Touch Bar and injects working `Esc`/media keys.
 
 ### M4 — Privilege Split & User-Session IPC (`pleamar-dfrd` + `pleamar-dfr-session`)

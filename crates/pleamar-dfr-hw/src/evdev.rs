@@ -1,0 +1,517 @@
+//! Linux `evdev` Touch Bar multitouch discovery and Type-B MT slot state machine.
+
+use crate::ioctl::{io, ior, iow};
+use crate::{HwError, Result};
+use pleamar_dfr_hal::{
+    DisplayGeometry, TouchEvent, TouchInputBackend, TouchPhase, map_physical_to_logical_norm,
+};
+use std::fs::{File, OpenOptions};
+use std::io::Read;
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+const EV_SYN: u16 = 0x00;
+const EV_ABS: u16 = 0x03;
+
+const SYN_REPORT: u16 = 0;
+const SYN_DROPPED: u16 = 3;
+
+const ABS_MT_SLOT: u16 = 0x2f;
+const ABS_MT_POSITION_X: u16 = 0x35;
+const ABS_MT_POSITION_Y: u16 = 0x36;
+const ABS_MT_TRACKING_ID: u16 = 0x39;
+
+const MAX_SLOTS: usize = 16;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct InputId {
+    bustype: u16,
+    vendor: u16,
+    product: u16,
+    version: u16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct InputAbsInfo {
+    value: i32,
+    minimum: i32,
+    maximum: i32,
+    fuzz: i32,
+    flat: i32,
+    resolution: i32,
+}
+
+/// Raw Linux `input_event` layout (`libc::input_event`).
+pub type RawInputEvent = libc::input_event;
+
+/// Physical coordinate axis limits queried from `EVIOCGABS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AbsAxisBounds {
+    pub min_x: i32,
+    pub max_x: i32,
+    pub min_y: i32,
+    pub max_y: i32,
+}
+
+impl AbsAxisBounds {
+    /// Normalizes a physical `(raw_x, raw_y)` pair into `0.0..=1.0`.
+    #[must_use]
+    pub fn normalize(self, raw_x: i32, raw_y: i32) -> (f32, f32) {
+        let span_x = (self.max_x - self.min_x).max(1) as f32;
+        let span_y = (self.max_y - self.min_y).max(1) as f32;
+        let nx = ((raw_x - self.min_x) as f32 / span_x).clamp(0.0, 1.0);
+        let ny = ((raw_y - self.min_y) as f32 / span_y).clamp(0.0, 1.0);
+        (nx, ny)
+    }
+}
+
+/// Configuration for [`EvdevTouchBackend`].
+#[derive(Debug, Clone)]
+pub struct EvdevConfig {
+    /// Explicit `/dev/input/eventN` path; when `None`, discovers automatically.
+    pub device_path: Option<PathBuf>,
+    /// Case-insensitive device name substrings recognized as Touch Bar touchscreens.
+    pub name_patterns: Vec<String>,
+    /// Known `(vendor, product)` USB/HID IDs for Touch Bar digitizers.
+    pub product_ids: Vec<(u16, u16)>,
+    /// Grab the `evdev` node exclusively (`EVIOCGRAB`) so main compositors ignore Touch Bar taps.
+    pub grab_exclusive: bool,
+    /// Display geometry used to un-rotate physical touch coordinates into logical coordinates.
+    pub geometry: DisplayGeometry,
+}
+
+impl Default for EvdevConfig {
+    fn default() -> Self {
+        Self {
+            device_path: None,
+            name_patterns: vec![
+                "touch bar".to_owned(),
+                "touchbar".to_owned(),
+                "apple_z2".to_owned(),
+                "appletb".to_owned(),
+                "dfr".to_owned(),
+                "ibridge".to_owned(),
+            ],
+            // Apple Inc. (0x05ac) Touch Bar digitizer / iBridge product IDs (T1/T2).
+            product_ids: vec![(0x05ac, 0x8600), (0x05ac, 0x8302)],
+            grab_exclusive: true,
+            geometry: DisplayGeometry::macbook_intel_2170x60(),
+        }
+    }
+}
+
+/// Evaluates whether an input device metadata tuple belongs to a MacBook Touch Bar
+/// digitizer while excluding trackpads, mice, and non-MT keyboards.
+#[must_use]
+pub fn matches_touchbar_input(
+    name: &str,
+    vendor: u16,
+    product: u16,
+    has_mt_abs: bool,
+    config: &EvdevConfig,
+) -> bool {
+    if !has_mt_abs {
+        return false;
+    }
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.contains("trackpad") || lower.contains("mouse") {
+        return false;
+    }
+    if config
+        .name_patterns
+        .iter()
+        .any(|pat| lower.contains(&pat.to_ascii_lowercase()))
+    {
+        return true;
+    }
+    config.product_ids.contains(&(vendor, product))
+}
+
+/// Enumerates `/dev/input/event*` paths sorted numerically.
+pub fn enumerate_event_devices(input_dir: &Path) -> Result<Vec<PathBuf>> {
+    let entries = std::fs::read_dir(input_dir).map_err(|e| {
+        HwError::DeviceNotFound(format!("cannot read {}: {e}", input_dir.display()))
+    })?;
+    let mut devs: Vec<(u32, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if let Some(num_str) = name_str.strip_prefix("event")
+            && let Ok(idx) = num_str.parse::<u32>()
+        {
+            devs.push((idx, entry.path()));
+        }
+    }
+    devs.sort_by_key(|(idx, _)| *idx);
+    Ok(devs.into_iter().map(|(_, p)| p).collect())
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct MtSlotState {
+    active: bool,
+    pending_down: bool,
+    pending_up: bool,
+    moved: bool,
+    raw_x: i32,
+    raw_y: i32,
+}
+
+/// Stateful parser turning Linux Type-B `EV_ABS` multitouch streams into [`TouchEvent`]s.
+#[derive(Debug)]
+pub struct MtStateMachine {
+    bounds: AbsAxisBounds,
+    geometry: DisplayGeometry,
+    current_slot: usize,
+    slots: [MtSlotState; MAX_SLOTS],
+}
+
+impl MtStateMachine {
+    /// Creates a new state machine for `bounds` and target `geometry`.
+    #[must_use]
+    pub fn new(bounds: AbsAxisBounds, geometry: DisplayGeometry) -> Self {
+        Self {
+            bounds,
+            geometry,
+            current_slot: 0,
+            slots: [MtSlotState::default(); MAX_SLOTS],
+        }
+    }
+
+    /// Feeds one `input_event` and appends any completed [`TouchEvent`]s at `SYN_REPORT`.
+    pub fn push_event(&mut self, ev: &RawInputEvent, out: &mut Vec<TouchEvent>) {
+        let ts_ms = (ev.time.tv_sec as u64)
+            .saturating_mul(1000)
+            .saturating_add((ev.time.tv_usec as u64) / 1000);
+
+        match ev.type_ {
+            EV_ABS => self.handle_abs(ev.code, ev.value),
+            EV_SYN if ev.code == SYN_REPORT => self.flush_report(ts_ms, out),
+            EV_SYN if ev.code == SYN_DROPPED => self.cancel_all(ts_ms, out),
+            _ => {}
+        }
+    }
+
+    fn handle_abs(&mut self, code: u16, value: i32) {
+        match code {
+            ABS_MT_SLOT => {
+                if (0..MAX_SLOTS as i32).contains(&value) {
+                    self.current_slot = value as usize;
+                }
+            }
+            ABS_MT_TRACKING_ID => {
+                let slot = &mut self.slots[self.current_slot];
+                if value >= 0 {
+                    if !slot.active {
+                        slot.active = true;
+                        slot.pending_down = true;
+                        slot.pending_up = false;
+                    }
+                } else if slot.active {
+                    slot.active = false;
+                    slot.pending_up = true;
+                    slot.pending_down = false;
+                }
+            }
+            ABS_MT_POSITION_X => {
+                let slot = &mut self.slots[self.current_slot];
+                if slot.raw_x != value {
+                    slot.raw_x = value;
+                    slot.moved = true;
+                }
+            }
+            ABS_MT_POSITION_Y => {
+                let slot = &mut self.slots[self.current_slot];
+                if slot.raw_y != value {
+                    slot.raw_y = value;
+                    slot.moved = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn flush_report(&mut self, ts_ms: u64, out: &mut Vec<TouchEvent>) {
+        for (slot_idx, slot) in self.slots.iter_mut().enumerate() {
+            let phase = if slot.pending_down {
+                slot.pending_down = false;
+                slot.moved = false;
+                Some(TouchPhase::Down)
+            } else if slot.pending_up {
+                slot.pending_up = false;
+                slot.moved = false;
+                Some(TouchPhase::Up)
+            } else if slot.active && slot.moved {
+                slot.moved = false;
+                Some(TouchPhase::Move)
+            } else {
+                None
+            };
+
+            if let Some(phase) = phase {
+                let (norm_px, norm_py) = self.bounds.normalize(slot.raw_x, slot.raw_y);
+                let (norm_lx, norm_ly) = map_physical_to_logical_norm(
+                    norm_px,
+                    norm_py,
+                    self.geometry.native_orientation,
+                );
+                out.push(TouchEvent::from_normalized(
+                    slot_idx as u32,
+                    phase,
+                    norm_lx,
+                    norm_ly,
+                    self.geometry,
+                    ts_ms,
+                ));
+            }
+        }
+    }
+
+    fn cancel_all(&mut self, ts_ms: u64, out: &mut Vec<TouchEvent>) {
+        for (slot_idx, slot) in self.slots.iter_mut().enumerate() {
+            if slot.active || slot.pending_down {
+                let (norm_px, norm_py) = self.bounds.normalize(slot.raw_x, slot.raw_y);
+                let (norm_lx, norm_ly) = map_physical_to_logical_norm(
+                    norm_px,
+                    norm_py,
+                    self.geometry.native_orientation,
+                );
+                out.push(TouchEvent::from_normalized(
+                    slot_idx as u32,
+                    TouchPhase::Cancel,
+                    norm_lx,
+                    norm_ly,
+                    self.geometry,
+                    ts_ms,
+                ));
+            }
+            *slot = MtSlotState::default();
+        }
+    }
+}
+
+/// Linux `evdev` multitouch input backend.
+pub struct EvdevTouchBackend {
+    config: EvdevConfig,
+    device_path: PathBuf,
+    device_name: String,
+    fd: OwnedFd,
+    grabbed: bool,
+    mt: MtStateMachine,
+}
+
+impl EvdevTouchBackend {
+    /// Discovers and opens the Touch Bar `evdev` device.
+    pub fn open(config: EvdevConfig) -> Result<Self> {
+        let candidates = match &config.device_path {
+            Some(path) => vec![path.clone()],
+            None => enumerate_event_devices(Path::new("/dev/input"))?,
+        };
+
+        for path in candidates {
+            let Ok(file) = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+                .open(&path)
+            else {
+                continue;
+            };
+            let fd: OwnedFd = file.into();
+            let raw_fd = fd.as_raw_fd();
+
+            let name = query_device_name(raw_fd).unwrap_or_default();
+            let id = query_device_id(raw_fd).unwrap_or_default();
+            let has_mt = has_mt_abs_axes(raw_fd);
+
+            if config.device_path.is_none()
+                && !matches_touchbar_input(&name, id.vendor, id.product, has_mt, &config)
+            {
+                continue;
+            }
+
+            let bounds = query_mt_bounds(raw_fd)?;
+            let mut grabbed = false;
+            if config.grab_exclusive {
+                grabbed = set_grab(raw_fd, true).is_ok();
+            }
+            return Ok(Self {
+                mt: MtStateMachine::new(bounds, config.geometry),
+                config,
+                device_path: path,
+                device_name: name,
+                fd,
+                grabbed,
+            });
+        }
+
+        Err(HwError::DeviceNotFound(
+            "no matching Touch Bar evdev multitouch device found".into(),
+        ))
+    }
+
+    /// Returns the opened `/dev/input/event*` path.
+    #[must_use]
+    pub fn device_path(&self) -> &Path {
+        &self.device_path
+    }
+
+    /// Returns the kernel device name.
+    #[must_use]
+    pub fn device_name(&self) -> &str {
+        &self.device_name
+    }
+
+    /// Re-discovers and re-opens the Touch Bar input device after sleep/hotplug.
+    pub fn reopen(&mut self) -> Result<()> {
+        let fresh = Self::open(self.config.clone())?;
+        let old = std::mem::replace(self, fresh);
+        drop(old);
+        Ok(())
+    }
+}
+
+impl Drop for EvdevTouchBackend {
+    fn drop(&mut self) {
+        if self.grabbed {
+            let _ = set_grab(self.fd.as_raw_fd(), false);
+        }
+    }
+}
+
+impl TouchInputBackend for EvdevTouchBackend {
+    fn poll_events(&mut self, out: &mut Vec<TouchEvent>) -> pleamar_dfr_hal::Result<usize> {
+        let start_len = out.len();
+        let ev_size = std::mem::size_of::<RawInputEvent>();
+        let mut buf = [0u8; 64 * std::mem::size_of::<RawInputEvent>()];
+        let mut file = std::mem::ManuallyDrop::new(unsafe {
+            <File as std::os::fd::FromRawFd>::from_raw_fd(self.fd.as_raw_fd())
+        });
+
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => {
+                    return Err(HwError::Disconnected("evdev device reached EOF".into()).into());
+                }
+                Ok(n) => {
+                    let count = n / ev_size;
+                    for idx in 0..count {
+                        let ev = unsafe {
+                            std::ptr::read_unaligned(
+                                buf.as_ptr().add(idx * ev_size).cast::<RawInputEvent>(),
+                            )
+                        };
+                        self.mt.push_event(&ev, out);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(HwError::from(e).into()),
+            }
+        }
+
+        Ok(out.len() - start_len)
+    }
+}
+
+fn query_device_name(fd: RawFd) -> Result<String> {
+    let mut buf = [0u8; 256];
+    let rc = unsafe {
+        libc::ioctl(
+            fd,
+            crate::ioctl::ioc(2, b'E', 0x06, buf.len()),
+            buf.as_mut_ptr(),
+        )
+    };
+    if rc < 0 {
+        return Err(HwError::last_os("EVIOCGNAME"));
+    }
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    Ok(String::from_utf8_lossy(&buf[..len]).into_owned())
+}
+
+fn query_device_id(fd: RawFd) -> Result<InputId> {
+    let mut id = InputId::default();
+    let rc = unsafe { libc::ioctl(fd, ior::<InputId>(b'E', 0x02), &mut id) };
+    if rc < 0 {
+        return Err(HwError::last_os("EVIOCGID"));
+    }
+    Ok(id)
+}
+
+fn has_mt_abs_axes(fd: RawFd) -> bool {
+    let mut ev_bits = [0u8; 8];
+    let rc = unsafe {
+        libc::ioctl(
+            fd,
+            crate::ioctl::ioc(2, b'E', 0x20, ev_bits.len()),
+            ev_bits.as_mut_ptr(),
+        )
+    };
+    if rc < 0 || (ev_bits[EV_ABS as usize / 8] & (1 << (EV_ABS as usize % 8))) == 0 {
+        return false;
+    }
+
+    let mut abs_bits = [0u8; 16];
+    let rc = unsafe {
+        libc::ioctl(
+            fd,
+            crate::ioctl::ioc(2, b'E', 0x20 + EV_ABS as u8, abs_bits.len()),
+            abs_bits.as_mut_ptr(),
+        )
+    };
+    if rc < 0 {
+        return false;
+    }
+    let has_x =
+        (abs_bits[ABS_MT_POSITION_X as usize / 8] & (1 << (ABS_MT_POSITION_X as usize % 8))) != 0;
+    let has_y =
+        (abs_bits[ABS_MT_POSITION_Y as usize / 8] & (1 << (ABS_MT_POSITION_Y as usize % 8))) != 0;
+    has_x && has_y
+}
+
+fn query_mt_bounds(fd: RawFd) -> Result<AbsAxisBounds> {
+    let mut abs_x = InputAbsInfo::default();
+    let mut abs_y = InputAbsInfo::default();
+    let rx = unsafe {
+        libc::ioctl(
+            fd,
+            ior::<InputAbsInfo>(b'E', 0x40 + ABS_MT_POSITION_X as u8),
+            &mut abs_x,
+        )
+    };
+    let ry = unsafe {
+        libc::ioctl(
+            fd,
+            ior::<InputAbsInfo>(b'E', 0x40 + ABS_MT_POSITION_Y as u8),
+            &mut abs_y,
+        )
+    };
+    if rx < 0 || ry < 0 {
+        return Err(HwError::last_os("EVIOCGABS(ABS_MT_POSITION)"));
+    }
+    Ok(AbsAxisBounds {
+        min_x: abs_x.minimum,
+        max_x: abs_x.maximum,
+        min_y: abs_y.minimum,
+        max_y: abs_y.maximum,
+    })
+}
+
+fn set_grab(fd: RawFd, grab: bool) -> Result<()> {
+    let mut flag: libc::c_int = i32::from(grab);
+    let rc = unsafe { libc::ioctl(fd, iow::<libc::c_int>(b'E', 0x90), &mut flag) };
+    if rc < 0 {
+        return Err(HwError::last_os("EVIOCGRAB"));
+    }
+    Ok(())
+}
+
+// Keep unused `io` import clean if needed; avoid warning.
+#[allow(dead_code)]
+fn _keep_io_unused_clean() -> libc::Ioctl {
+    io(b'E', 0)
+}

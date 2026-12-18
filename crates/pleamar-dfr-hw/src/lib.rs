@@ -1,3 +1,111 @@
-//! Linux hardware backends for Touch Bar display (DRM/KMS dumb buffers),
-//! multitouch input (`evdev`/`libinput`), sysfs backlight, and `uinput` key
-//! emission (Milestone M3).
+//! Linux hardware backends for MacBook Touch Bar display (`DRM/KMS` dumb buffers),
+//! multitouch input (`evdev`), `sysfs` backlight & OLED burn-in management,
+//! `/dev/uinput` virtual keyboard emission, and suspend/resume recovery.
+
+pub mod backlight;
+pub mod drm;
+pub mod evdev;
+pub mod ioctl;
+pub mod recovery;
+pub mod uinput;
+
+pub use backlight::{OledPowerConfig, OledPowerManager, OledPowerState, SysfsBacklightBackend};
+pub use drm::{
+    DrmConfig, DrmDisplayBackend, DrmModeInfo, infer_orientation, is_touchbar_drm_driver,
+};
+pub use evdev::{
+    AbsAxisBounds, EvdevConfig, EvdevTouchBackend, MtStateMachine, matches_touchbar_input,
+};
+pub use recovery::{HardwareState, RecoveryAction, RecoveryConfig, RecoverySupervisor};
+pub use uinput::{UinputKeyEmitter, build_key_sequence, key_code_to_linux};
+
+use pleamar_dfr_hal::HalError;
+use std::fmt;
+
+/// Unified error type for Linux hardware backend operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HwError {
+    /// No matching Touch Bar DRM, evdev, or backlight device was found.
+    DeviceNotFound(String),
+    /// Kernel returned an error indicating device removal, suspend, or bus reset.
+    Disconnected(String),
+    /// Underlying HAL error.
+    Hal(HalError),
+    /// OS / ioctl error with errno context.
+    Os {
+        op: &'static str,
+        errno: i32,
+        msg: String,
+    },
+}
+
+impl HwError {
+    /// Constructs an OS error from `std::io::Error::last_os_error()`.
+    #[must_use]
+    pub fn last_os(op: &'static str) -> Self {
+        let err = std::io::Error::last_os_error();
+        let errno = err.raw_os_error().unwrap_or(0);
+        if matches!(
+            errno,
+            libc::ENODEV | libc::ENXIO | libc::EIO | libc::ESHUTDOWN
+        ) {
+            return Self::Disconnected(format!("{op}: {err}"));
+        }
+        Self::Os {
+            op,
+            errno,
+            msg: err.to_string(),
+        }
+    }
+
+    /// Returns `true` if this error likely indicates USB/BCE suspend or device hot-unplug.
+    #[must_use]
+    pub fn is_recoverable_disconnect(&self) -> bool {
+        matches!(self, Self::Disconnected(_))
+            || matches!(
+                self,
+                Self::Os { errno, .. }
+                    if matches!(*errno, libc::ENODEV | libc::ENXIO | libc::EIO | libc::ESHUTDOWN | libc::EPIPE)
+            )
+    }
+}
+
+impl fmt::Display for HwError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DeviceNotFound(msg) => write!(f, "hardware device not found: {msg}"),
+            Self::Disconnected(msg) => write!(f, "hardware disconnected: {msg}"),
+            Self::Hal(err) => write!(f, "{err}"),
+            Self::Os { op, errno, msg } => write!(f, "{op} failed (errno {errno}): {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for HwError {}
+
+impl From<HwError> for HalError {
+    fn from(err: HwError) -> Self {
+        Self::Io(err.to_string())
+    }
+}
+
+impl From<std::io::Error> for HwError {
+    fn from(err: std::io::Error) -> Self {
+        let errno = err.raw_os_error().unwrap_or(0);
+        if matches!(
+            errno,
+            libc::ENODEV | libc::ENXIO | libc::EIO | libc::ESHUTDOWN
+        ) {
+            Self::Disconnected(err.to_string())
+        } else {
+            Self::Os {
+                op: "io",
+                errno,
+                msg: err.to_string(),
+            }
+        }
+    }
+}
+
+/// Convenience result alias for hardware operations.
+pub type Result<T> = std::result::Result<T, HwError>;

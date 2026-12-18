@@ -5,4 +5,5 @@ edition.workspace = true
 description = "Linux DRM/KMS scanout, evdev/libinput touch, sysfs backlight, and uinput backend"
 
 [dependencies]
-# Added in M3: pleamar-dfr-hal
+pleamar-dfr-hal = { workspace = true }
+libc = "0.2"
