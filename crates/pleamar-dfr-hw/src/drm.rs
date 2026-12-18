@@ -251,8 +251,8 @@ pub fn infer_orientation(
         return rot;
     }
     if mode_w < mode_h {
-        // Portrait hardware scanout (e.g. 60x2170 or 64x2008) needs 270° CW rotation.
-        Orientation::Deg270
+        // Portrait hardware scanout (e.g. 60x2170 or 64x2008) needs 90° CW rotation.
+        Orientation::Deg90
     } else {
         Orientation::Deg0
     }

@@ -143,10 +143,10 @@ fn touch_coordinate_unrotation_matches_pixel_rotation() {
         );
     }
 
-    // Physical pixel center check on 2170x60 at Deg270 (60x2170 panel):
-    // Logical top-left (0.5, 0.5) rotates to physical (0.5, 2169.5).
+    // Physical pixel center check on 2170x60 at Deg90 (60x2170 panel):
+    // Logical top-left (0.5, 0.5) rotates to physical (59.5, 0.5).
     let geom = DisplayGeometry::macbook_intel_2170x60();
-    let (lx, ly) = map_physical_to_logical(0.5, 2169.5, geom);
+    let (lx, ly) = map_physical_to_logical(59.5, 0.5, geom);
     assert!((lx - 0.5).abs() < 0.01);
     assert!((ly - 0.5).abs() < 0.01);
 }
@@ -228,8 +228,8 @@ fn simulator_end_to_end_display_touch_backlight_keys() {
     assert!(out_png.is_file());
     let _ = std::fs::remove_file(&out_png);
 
-    // Physical touch on top-left of Deg270 panel (norm_px=0.5, norm_py=0.95) -> near Esc (norm_lx=0.05).
-    sim.push_physical_touch_norm(0, TouchPhase::Down, 0.5, 0.95, 10);
+    // Physical touch on top-left of Deg90 panel (norm_px=0.5, norm_py=0.05) -> near Esc (norm_lx=0.05).
+    sim.push_physical_touch_norm(0, TouchPhase::Down, 0.5, 0.05, 10);
     sim.push_logical_touch(1, TouchPhase::Move, 1085.0, 30.0, 20);
     let mut touches = Vec::new();
     let count = sim.poll_events(&mut touches).unwrap();

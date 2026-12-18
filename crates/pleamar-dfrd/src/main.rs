@@ -31,6 +31,9 @@ fn print_help() {
          \t--no-adaptive-brightness  Disable tracking primary screen backlight\n\
          \t--dim-after SECS     Idle seconds before OLED dimming (default: 45)\n\
          \t--blank-after SECS   Idle seconds before OLED blanking (default: 60)\n\
+         \t--orientation DEG    Override display rotation (0, 90, 180, 270)\n\
+         \t--touch-orientation DEG  Override touch rotation (0, 90, 180, 270)\n\
+         \t--debug-touch        Log touch events and IPC delivery\n\
          \t-h, --help           Show this help\n\
          \t-V, --version        Show version",
         env!("CARGO_PKG_VERSION")
@@ -47,9 +50,12 @@ fn main() {
         adaptive_brightness: true,
         min_adaptive_brightness: 0.25,
         primary_backlight_dir: None,
+        debug_touch: std::env::var_os("PLEAMAR_DFRD_DEBUG_TOUCH").is_some(),
     };
     let mut simulator_mode = false;
     let mut snapshot_path: Option<PathBuf> = None;
+    let mut display_orientation: Option<Orientation> = None;
+    let mut touch_orientation: Option<Orientation> = None;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -95,6 +101,13 @@ fn main() {
                 });
                 cfg.oled_power.blank_after = Duration::from_secs(secs);
             }
+            "--orientation" => {
+                display_orientation = Some(parse_orientation_arg(args.next(), "--orientation"));
+            }
+            "--touch-orientation" => {
+                touch_orientation = Some(parse_orientation_arg(args.next(), "--touch-orientation"));
+            }
+            "--debug-touch" => cfg.debug_touch = true,
             "-h" | "--help" => {
                 print_help();
                 return;
@@ -133,19 +146,49 @@ fn main() {
             keys: Box::new(SharedSimKeys(sim)),
         }
     } else {
-        let drm = DrmDisplayBackend::open(DrmConfig::default()).unwrap_or_else(|e| {
+        let drm = DrmDisplayBackend::open(DrmConfig {
+            orientation_override: display_orientation,
+            ..Default::default()
+        })
+        .unwrap_or_else(|e| {
             eprintln!("pleamar-dfrd: failed to open DRM Touch Bar: {e}");
             std::process::exit(1);
         });
         let geom = drm.geometry();
+        let mode = drm.mode_info();
+        println!(
+            "pleamar-dfrd · drm {} ({}) {}x{}@{}Hz -> logical {}x{} ({}°)",
+            mode.card_path.display(),
+            mode.driver_name,
+            mode.width,
+            mode.height,
+            mode.vrefresh,
+            geom.logical_width,
+            geom.logical_height,
+            geom.native_orientation.degrees(),
+        );
         let evdev = EvdevTouchBackend::open(EvdevConfig {
             geometry: geom,
+            touch_orientation,
+            debug_events: cfg.debug_touch,
             ..Default::default()
         })
         .unwrap_or_else(|e| {
             eprintln!("pleamar-dfrd: failed to open evdev touch input: {e}");
             std::process::exit(1);
         });
+        let bounds = evdev.bounds();
+        println!(
+            "pleamar-dfrd · evdev {} ({:?}) x={}..={} y={}..={} rot={}° grab={}",
+            evdev.device_path().display(),
+            evdev.device_name(),
+            bounds.min_x,
+            bounds.max_x,
+            bounds.min_y,
+            bounds.max_y,
+            evdev.touch_orientation().degrees(),
+            evdev.is_grabbed(),
+        );
         let bl = match SysfsBacklightBackend::open(BacklightConfig::default()) {
             Ok(b) => Some(Box::new(b) as Box<dyn BacklightBackend>),
             Err(e) => {
@@ -190,6 +233,26 @@ fn main() {
         engine.socket_path().display()
     );
     engine.run(&stop);
+}
+
+fn parse_orientation_arg(arg: Option<String>, flag: &str) -> Orientation {
+    let raw = arg.unwrap_or_else(|| {
+        eprintln!("{flag} requires degrees (0, 90, 180, 270)");
+        std::process::exit(2);
+    });
+    raw.parse::<u16>()
+        .ok()
+        .and_then(|deg| {
+            if matches!(deg, 0 | 90 | 180 | 270) {
+                Orientation::from_degrees(deg)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| {
+            eprintln!("invalid {flag} value '{raw}' (expected 0, 90, 180, or 270)");
+            std::process::exit(2);
+        })
 }
 
 fn install_signal_handler() -> Arc<AtomicBool> {

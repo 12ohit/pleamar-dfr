@@ -18,7 +18,8 @@ pub use drm::{
     DrmConfig, DrmDisplayBackend, DrmModeInfo, infer_orientation, is_touchbar_drm_driver,
 };
 pub use evdev::{
-    AbsAxisBounds, EvdevConfig, EvdevTouchBackend, MtStateMachine, matches_touchbar_input,
+    AbsAxisBounds, EvdevConfig, EvdevTouchBackend, MtStateMachine, infer_touch_orientation,
+    matches_touchbar_input,
 };
 pub use keyboard::{
     KeyboardActivity, KeyboardMonitor, KeyboardStateTracker, matches_keyboard_input,

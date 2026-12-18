@@ -3,7 +3,8 @@
 use crate::ioctl::{io, ior, iow};
 use crate::{HwError, Result};
 use pleamar_dfr_hal::{
-    DisplayGeometry, TouchEvent, TouchInputBackend, TouchPhase, map_physical_to_logical_norm,
+    DisplayGeometry, Orientation, TouchEvent, TouchInputBackend, TouchPhase,
+    map_physical_to_logical_norm,
 };
 use std::fs::{File, OpenOptions};
 use std::io::Read;
@@ -81,6 +82,10 @@ pub struct EvdevConfig {
     pub grab_exclusive: bool,
     /// Display geometry used to un-rotate physical touch coordinates into logical coordinates.
     pub geometry: DisplayGeometry,
+    /// Optional explicit rotation for physical touch axes; when `None`, inferred from digitizer bounds.
+    pub touch_orientation: Option<Orientation>,
+    /// Log raw Linux `input_event` structs read from `evdev` when `true`.
+    pub debug_events: bool,
 }
 
 impl Default for EvdevConfig {
@@ -99,7 +104,35 @@ impl Default for EvdevConfig {
             product_ids: vec![(0x05ac, 0x8600), (0x05ac, 0x8302)],
             grab_exclusive: true,
             geometry: DisplayGeometry::macbook_intel_2170x60(),
+            touch_orientation: None,
+            debug_events: false,
         }
+    }
+}
+
+/// Infers the touch coordinate rotation needed to map physical digitizer axes
+/// onto logical Touch Bar coordinates.
+///
+/// When the digitizer already reports landscape axes (`span_x >= span_y`, as on
+/// Intel T2 `hid-multitouch` `05ac:8302` with `0..=32767` x `0..=127`) while the
+/// logical display is landscape (`logical_width >= logical_height`), no axis
+/// swap is applied (`Orientation::Deg0`). Portrait digitizers (`span_x < span_y`,
+/// as on Apple Silicon `apple_z2`) inherit `geometry.native_orientation`.
+#[must_use]
+pub fn infer_touch_orientation(
+    bounds: AbsAxisBounds,
+    geometry: DisplayGeometry,
+    override_rot: Option<Orientation>,
+) -> Orientation {
+    if let Some(rot) = override_rot {
+        return rot;
+    }
+    let touch_landscape = (bounds.max_x - bounds.min_x) >= (bounds.max_y - bounds.min_y);
+    let logical_landscape = geometry.logical_width >= geometry.logical_height;
+    if touch_landscape == logical_landscape {
+        Orientation::Deg0
+    } else {
+        geometry.native_orientation
     }
 }
 
@@ -166,17 +199,32 @@ struct MtSlotState {
 pub struct MtStateMachine {
     bounds: AbsAxisBounds,
     geometry: DisplayGeometry,
+    touch_orientation: Orientation,
+    y_axis_active: bool,
     current_slot: usize,
     slots: [MtSlotState; MAX_SLOTS],
 }
 
 impl MtStateMachine {
-    /// Creates a new state machine for `bounds` and target `geometry`.
+    /// Creates a new state machine for `bounds` and target `geometry`, inferring touch orientation.
     #[must_use]
     pub fn new(bounds: AbsAxisBounds, geometry: DisplayGeometry) -> Self {
+        let touch_orientation = infer_touch_orientation(bounds, geometry, None);
+        Self::with_orientation(bounds, geometry, touch_orientation)
+    }
+
+    /// Creates a new state machine with an explicit `touch_orientation`.
+    #[must_use]
+    pub fn with_orientation(
+        bounds: AbsAxisBounds,
+        geometry: DisplayGeometry,
+        touch_orientation: Orientation,
+    ) -> Self {
         Self {
             bounds,
             geometry,
+            touch_orientation,
+            y_axis_active: false,
             current_slot: 0,
             slots: [MtSlotState::default(); MAX_SLOTS],
         }
@@ -225,6 +273,9 @@ impl MtStateMachine {
                 }
             }
             ABS_MT_POSITION_Y => {
+                if value != self.bounds.min_y && value != 0 {
+                    self.y_axis_active = true;
+                }
                 let slot = &mut self.slots[self.current_slot];
                 if slot.raw_y != value {
                     slot.raw_y = value;
@@ -235,7 +286,26 @@ impl MtStateMachine {
         }
     }
 
+    fn map_slot_logical_norm(&self, slot: &MtSlotState) -> (f32, f32) {
+        let (norm_px, norm_py) = self.bounds.normalize(slot.raw_x, slot.raw_y);
+        let (norm_lx, mut norm_ly) =
+            map_physical_to_logical_norm(norm_px, norm_py, self.touch_orientation);
+        // Apple T2 Touch Bar digitizers (05ac:8302) report ABS_MT_POSITION_Y=0 for all touches
+        // despite declaring 0..=127; center vertically on the strip until Y variation appears.
+        if !self.y_axis_active
+            && matches!(
+                self.touch_orientation,
+                Orientation::Deg0 | Orientation::Deg180
+            )
+            && slot.raw_y == self.bounds.min_y
+        {
+            norm_ly = 0.5;
+        }
+        (norm_lx, norm_ly)
+    }
+
     fn flush_report(&mut self, ts_ms: u64, out: &mut Vec<TouchEvent>) {
+        let mut emitted = Vec::new();
         for (slot_idx, slot) in self.slots.iter_mut().enumerate() {
             let phase = if slot.pending_down {
                 slot.pending_down = false;
@@ -253,43 +323,40 @@ impl MtStateMachine {
             };
 
             if let Some(phase) = phase {
-                let (norm_px, norm_py) = self.bounds.normalize(slot.raw_x, slot.raw_y);
-                let (norm_lx, norm_ly) = map_physical_to_logical_norm(
-                    norm_px,
-                    norm_py,
-                    self.geometry.native_orientation,
-                );
-                out.push(TouchEvent::from_normalized(
-                    slot_idx as u32,
-                    phase,
-                    norm_lx,
-                    norm_ly,
-                    self.geometry,
-                    ts_ms,
-                ));
+                emitted.push((slot_idx as u32, phase, *slot));
             }
+        }
+        for (slot_idx, phase, slot) in emitted {
+            let (norm_lx, norm_ly) = self.map_slot_logical_norm(&slot);
+            out.push(TouchEvent::from_normalized(
+                slot_idx,
+                phase,
+                norm_lx,
+                norm_ly,
+                self.geometry,
+                ts_ms,
+            ));
         }
     }
 
     fn cancel_all(&mut self, ts_ms: u64, out: &mut Vec<TouchEvent>) {
+        let mut canceled = Vec::new();
         for (slot_idx, slot) in self.slots.iter_mut().enumerate() {
             if slot.active || slot.pending_down {
-                let (norm_px, norm_py) = self.bounds.normalize(slot.raw_x, slot.raw_y);
-                let (norm_lx, norm_ly) = map_physical_to_logical_norm(
-                    norm_px,
-                    norm_py,
-                    self.geometry.native_orientation,
-                );
-                out.push(TouchEvent::from_normalized(
-                    slot_idx as u32,
-                    TouchPhase::Cancel,
-                    norm_lx,
-                    norm_ly,
-                    self.geometry,
-                    ts_ms,
-                ));
+                canceled.push((slot_idx as u32, *slot));
             }
             *slot = MtSlotState::default();
+        }
+        for (slot_idx, slot) in canceled {
+            let (norm_lx, norm_ly) = self.map_slot_logical_norm(&slot);
+            out.push(TouchEvent::from_normalized(
+                slot_idx,
+                TouchPhase::Cancel,
+                norm_lx,
+                norm_ly,
+                self.geometry,
+                ts_ms,
+            ));
         }
     }
 }
@@ -334,12 +401,14 @@ impl EvdevTouchBackend {
             }
 
             let bounds = query_mt_bounds(raw_fd)?;
+            let touch_orientation =
+                infer_touch_orientation(bounds, config.geometry, config.touch_orientation);
             let mut grabbed = false;
             if config.grab_exclusive {
                 grabbed = set_grab(raw_fd, true).is_ok();
             }
             return Ok(Self {
-                mt: MtStateMachine::new(bounds, config.geometry),
+                mt: MtStateMachine::with_orientation(bounds, config.geometry, touch_orientation),
                 config,
                 device_path: path,
                 device_name: name,
@@ -363,6 +432,24 @@ impl EvdevTouchBackend {
     #[must_use]
     pub fn device_name(&self) -> &str {
         &self.device_name
+    }
+
+    /// Returns the queried digitizer `ABS_MT_POSITION` axis bounds.
+    #[must_use]
+    pub fn bounds(&self) -> AbsAxisBounds {
+        self.mt.bounds
+    }
+
+    /// Returns the effective touch-to-logical orientation applied to events.
+    #[must_use]
+    pub fn touch_orientation(&self) -> Orientation {
+        self.mt.touch_orientation
+    }
+
+    /// Returns whether `EVIOCGRAB` was acquired on the input device.
+    #[must_use]
+    pub fn is_grabbed(&self) -> bool {
+        self.grabbed
     }
 
     /// Re-discovers and re-opens the Touch Bar input device after sleep/hotplug.
@@ -404,6 +491,12 @@ impl TouchInputBackend for EvdevTouchBackend {
                                 buf.as_ptr().add(idx * ev_size).cast::<RawInputEvent>(),
                             )
                         };
+                        if self.config.debug_events {
+                            eprintln!(
+                                "evdev-raw · type={:#x} code={:#x} value={}",
+                                ev.type_, ev.code, ev.value
+                            );
+                        }
                         self.mt.push_event(&ev, out);
                     }
                 }

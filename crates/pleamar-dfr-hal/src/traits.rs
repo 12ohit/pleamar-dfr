@@ -106,6 +106,11 @@ pub trait BacklightBackend: Send {
 
     /// Blanks (`true`) or unblanks (`false`) the Touch Bar display.
     fn set_blanked(&mut self, blanked: bool) -> Result<()>;
+
+    /// Returns the number of discrete hardware brightness steps when backed by coarse sysfs steps.
+    fn steps(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// Logical key identifiers emitted by Touch Bar buttons and gestures.

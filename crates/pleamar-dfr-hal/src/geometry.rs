@@ -98,24 +98,24 @@ pub struct DisplayGeometry {
 }
 
 impl DisplayGeometry {
-    /// Standard Intel MacBook Pro (2016–2020 T1/T2) Touch Bar preset (`2170x60`, portrait panel `270°`).
+    /// Standard Intel MacBook Pro (2016–2020 T1/T2) Touch Bar preset (`2170x60`, portrait panel `90°`).
     #[must_use]
     pub const fn macbook_intel_2170x60() -> Self {
         Self {
             logical_width: 2170,
             logical_height: 60,
-            native_orientation: Orientation::Deg270,
+            native_orientation: Orientation::Deg90,
             pixel_format: PixelFormat::Xrgb8888,
         }
     }
 
-    /// Apple Silicon (M1/M2 Asahi) Touch Bar preset (`2008x64`, portrait panel `270°`).
+    /// Apple Silicon (M1/M2 Asahi) Touch Bar preset (`2008x64`, portrait panel `90°`).
     #[must_use]
     pub const fn apple_silicon_2008x64() -> Self {
         Self {
             logical_width: 2008,
             logical_height: 64,
-            native_orientation: Orientation::Deg270,
+            native_orientation: Orientation::Deg90,
             pixel_format: PixelFormat::Xrgb8888,
         }
     }

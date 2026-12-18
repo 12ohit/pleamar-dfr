@@ -38,6 +38,8 @@ pub struct DaemonConfig {
     pub min_adaptive_brightness: f32,
     /// Optional primary laptop display sysfs backlight directory for adaptive brightness.
     pub primary_backlight_dir: Option<PathBuf>,
+    /// Log touch events received from HAL and forwarded to clients / fallback.
+    pub debug_touch: bool,
 }
 
 impl Default for DaemonConfig {
@@ -51,6 +53,7 @@ impl Default for DaemonConfig {
             adaptive_brightness: true,
             min_adaptive_brightness: 0.25,
             primary_backlight_dir: None,
+            debug_touch: false,
         }
     }
 }
@@ -228,7 +231,18 @@ impl DaemonEngine {
         }
         self.last_primary_level = Some(primary);
         let floor = self.config.min_adaptive_brightness.clamp(0.05, 1.0);
-        let scaled = (floor + (1.0 - floor) * primary).clamp(floor, 1.0);
+        let scaled = if self
+            .backlight
+            .as_deref()
+            .and_then(|bl| bl.steps())
+            .is_some_and(|steps| steps <= 4)
+        {
+            // Coarse panels like hid_appletb_bl (0=off, 1=dim, 2=active) should stay at full
+            // brightness when active unless the primary display is nearly off.
+            if primary > 0.05 { 1.0 } else { floor }
+        } else {
+            (floor + (1.0 - floor) * primary).clamp(floor, 1.0)
+        };
         if let Some(bl) = self.backlight.as_deref_mut() {
             let _ = self.oled_power.set_active_brightness(scaled, bl);
         }
@@ -272,7 +286,11 @@ impl DaemonEngine {
 
     fn poll_touch(&mut self, now: Instant) {
         self.touch_buf.clear();
-        if self.touch.poll_events(&mut self.touch_buf).is_err() || self.touch_buf.is_empty() {
+        if let Err(err) = self.touch.poll_events(&mut self.touch_buf) {
+            eprintln!("pleamar-dfrd: touch poll error: {err}");
+            return;
+        }
+        if self.touch_buf.is_empty() {
             return;
         }
 
@@ -290,6 +308,19 @@ impl DaemonEngine {
             ev.y = cy;
             ev.norm_x = (cx / lw.max(1) as f32).clamp(0.0, 1.0);
             ev.norm_y = (cy / lh.max(1) as f32).clamp(0.0, 1.0);
+
+            if self.config.debug_touch {
+                eprintln!(
+                    "pleamar-dfrd · touch slot={} {:?} xy=({:.1},{:.1}) norm=({:.3},{:.3}) client={}",
+                    ev.slot,
+                    ev.phase,
+                    ev.x,
+                    ev.y,
+                    ev.norm_x,
+                    ev.norm_y,
+                    self.client.is_some()
+                );
+            }
 
             if let Some(conn) = self.client.as_mut() {
                 let mut drop_client = false;

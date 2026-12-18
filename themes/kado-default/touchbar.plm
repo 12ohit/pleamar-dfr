@@ -70,7 +70,7 @@ scene TouchBar {
         box { at: 66, 30; size: 100 - 6 * esc.pressed, 42 - 3 * esc.pressed; corner: 12 }
     }
     text "esc" { at: 66, 30; anchor: center; size: 15; color: ink }
-    zone box esc { at: 66, 30; size: 104, 46; corner: 12 }
+    zone box esc { at: 66, 30; size: 104, 58; corner: 12 }
     on press esc { esc_pulse: 1 }
     on release esc { esc_pulse: 0 }
 
@@ -80,7 +80,7 @@ scene TouchBar {
         box { at: 164, 30; size: 78 - 4 * fn_btn.pressed, 42; corner: 12 }
     }
     text "fn" { at: 164, 30; anchor: center; size: 15; color: ink }
-    zone box fn_btn { at: 164, 30; size: 82, 46; corner: 12 }
+    zone box fn_btn { at: 164, 30; size: 82, 58; corner: 12 }
     on press fn_btn { toggle fn_held }
 
     // ── Mode A: Control Strip + App Context + MPRIS + Expandable Sliders ───
@@ -102,7 +102,7 @@ scene TouchBar {
             box { at: 460, 30; size: 126 - 5 * ctx1.pressed, 42; corner: 12 }
         }
         text app_ctx_1 { at: 460, 30; anchor: center; size: 14; color: ink }
-        zone box ctx1 { at: 460, 30; size: 130, 46; corner: 12 }
+        zone box ctx1 { at: 460, 30; size: 130, 58; corner: 12 }
 
         body {
             color: mix(surface_hi, accent, ctx2.pressed)
@@ -110,7 +110,7 @@ scene TouchBar {
             box { at: 598, 30; size: 130 - 5 * ctx2.pressed, 42; corner: 12 }
         }
         text app_ctx_2 { at: 598, 30; anchor: center; size: 14; color: ink }
-        zone box ctx2 { at: 598, 30; size: 134, 46; corner: 12 }
+        zone box ctx2 { at: 598, 30; size: 134, 58; corner: 12 }
 
         // MPRIS mini-player & scrubbing bar (684..1286)
         body {
@@ -125,7 +125,7 @@ scene TouchBar {
             box { at: 720, 30; size: 56 - 4 * prev_btn.pressed, 34; corner: 10 }
         }
         text "|<" { at: 720, 30; anchor: center; size: 13; color: ink }
-        zone box prev_btn { at: 720, 30; size: 60, 40; corner: 10 }
+        zone box prev_btn { at: 720, 30; size: 60, 58; corner: 10 }
 
         body {
             color: mix(accent_soft, accent, max(play_btn.pressed, if(media_playing, 0.78, 0)))
@@ -133,7 +133,7 @@ scene TouchBar {
             box { at: 786, 30; size: 62 - 4 * play_btn.pressed, 34; corner: 10 }
         }
         text if(media_playing, "||", ">") { at: 786, 30; anchor: center; size: 14; color: ink }
-        zone box play_btn { at: 786, 30; size: 66, 40; corner: 10 }
+        zone box play_btn { at: 786, 30; size: 66, 58; corner: 10 }
 
         body {
             color: mix(surface_hi, accent, next_btn.pressed)
@@ -141,7 +141,7 @@ scene TouchBar {
             box { at: 852, 30; size: 56 - 4 * next_btn.pressed, 34; corner: 10 }
         }
         text ">|" { at: 852, 30; anchor: center; size: 13; color: ink }
-        zone box next_btn { at: 852, 30; size: 60, 40; corner: 10 }
+        zone box next_btn { at: 852, 30; size: 60, 58; corner: 10 }
 
         // Track title + interactive scrub bar (894..1264)
         text media_title { at: 1079, 21; anchor: center; size: 13; color: ink }
@@ -163,7 +163,7 @@ scene TouchBar {
                 box { at: 1368, 30; size: 134 - 5 * bright_pill.pressed, 42; corner: 12 }
             }
             text bright_label { at: 1368, 30; anchor: center; size: 14; color: ink }
-            zone box bright_pill { at: 1368, 30; size: 138, 46; corner: 12 }
+            zone box bright_pill { at: 1368, 30; size: 138, 58; corner: 12 }
             on press bright_pill { expand_bright = true; drawer_bright: 1 }
 
             body {
@@ -172,7 +172,7 @@ scene TouchBar {
                 box { at: 1492, 30; size: 94 - 4 * mute_pill.pressed, 42; corner: 12 }
             }
             text if(audio_muted, "muted", "mute") { at: 1492, 30; anchor: center; size: 13; color: ink }
-            zone box mute_pill { at: 1492, 30; size: 98, 46; corner: 12 }
+            zone box mute_pill { at: 1492, 30; size: 98, 58; corner: 12 }
 
             body {
                 color: mix(surface_hi, accent, vol_pill.pressed)
@@ -180,7 +180,7 @@ scene TouchBar {
                 box { at: 1624, 30; size: 146 - 5 * vol_pill.pressed, 42; corner: 12 }
             }
             text vol_label { at: 1624, 30; anchor: center; size: 14; color: ink }
-            zone box vol_pill { at: 1624, 30; size: 150, 46; corner: 12 }
+            zone box vol_pill { at: 1624, 30; size: 150, 58; corner: 12 }
             on press vol_pill { expand_vol = true; drawer_vol: 1 }
 
             body {
@@ -189,7 +189,7 @@ scene TouchBar {
                 box { at: 1744, 30; size: 74 - 4 * vol_down.pressed, 42; corner: 12 }
             }
             text "-" { at: 1744, 30; anchor: center; size: 16; color: ink }
-            zone box vol_down { at: 1744, 30; size: 78, 46; corner: 12 }
+            zone box vol_down { at: 1744, 30; size: 78, 58; corner: 12 }
 
             body {
                 color: mix(surface, accent, vol_up.pressed)
@@ -197,7 +197,7 @@ scene TouchBar {
                 box { at: 1830, 30; size: 74 - 4 * vol_up.pressed, 42; corner: 12 }
             }
             text "+" { at: 1830, 30; anchor: center; size: 16; color: ink }
-            zone box vol_up { at: 1830, 30; size: 78, 46; corner: 12 }
+            zone box vol_up { at: 1830, 30; size: 78, 58; corner: 12 }
         }
 
         // Expanded Brightness Slider Drawer
@@ -223,7 +223,7 @@ scene TouchBar {
                 box { at: 1832, 30; size: 74, 42; corner: 12 }
             }
             text "done" { at: 1832, 30; anchor: center; size: 13; color: ink }
-            zone box close_bright { at: 1832, 30; size: 78, 46; corner: 12 }
+            zone box close_bright { at: 1832, 30; size: 78, 58; corner: 12 }
             on press close_bright { expand_bright = false; drawer_bright: 0 }
         }
 
@@ -250,7 +250,7 @@ scene TouchBar {
                 box { at: 1832, 30; size: 74, 42; corner: 12 }
             }
             text "done" { at: 1832, 30; anchor: center; size: 13; color: ink }
-            zone box close_vol { at: 1832, 30; size: 78, 46; corner: 12 }
+            zone box close_vol { at: 1832, 30; size: 78, 58; corner: 12 }
             on press close_vol { expand_vol = false; drawer_vol: 0 }
         }
 
@@ -278,7 +278,7 @@ scene TouchBar {
                 box { at: 294 + k * 160, 30; size: 146 - 6 * fn_key.$k.pressed, 42; corner: 12 }
             }
             text "F{k + 1}" { at: 294 + k * 160, 30; anchor: center; size: 15; color: ink }
-            zone box fn_key.$k { at: 294 + k * 160, 30; size: 150, 46; corner: 12 }
+            zone box fn_key.$k { at: 294 + k * 160, 30; size: 150, 58; corner: 12 }
             on press fn_key.$k { emit fn_tap(k + 1) }
         }
     }

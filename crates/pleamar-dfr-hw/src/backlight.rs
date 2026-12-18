@@ -173,9 +173,17 @@ impl BacklightBackend for SysfsBacklightBackend {
         if level > 0.01 {
             self.last_nonzero_brightness = level;
         }
-        let raw = (level * self.max_brightness as f32).round() as u32;
+        let raw = if level <= 0.01 {
+            0
+        } else {
+            ((level * self.max_brightness as f32).round() as u32).clamp(1, self.max_brightness)
+        };
         write_sysfs_u32(&self.device_dir.join("brightness"), raw)?;
         Ok(())
+    }
+
+    fn steps(&self) -> Option<u32> {
+        Some(self.max_brightness)
     }
 
     fn is_blanked(&self) -> pleamar_dfr_hal::Result<bool> {

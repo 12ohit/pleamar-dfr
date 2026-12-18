@@ -34,12 +34,12 @@ fn drm_driver_matching_and_orientation_inference() {
     assert!(!is_touchbar_drm_driver("i915", &cfg.driver_allowlist));
     assert!(!is_touchbar_drm_driver("amdgpu", &cfg.driver_allowlist));
 
-    assert_eq!(infer_orientation(60, 2170, None), Orientation::Deg270);
-    assert_eq!(infer_orientation(64, 2008, None), Orientation::Deg270);
+    assert_eq!(infer_orientation(60, 2170, None), Orientation::Deg90);
+    assert_eq!(infer_orientation(64, 2008, None), Orientation::Deg90);
     assert_eq!(infer_orientation(2170, 60, None), Orientation::Deg0);
     assert_eq!(
-        infer_orientation(60, 2170, Some(Orientation::Deg90)),
-        Orientation::Deg90
+        infer_orientation(60, 2170, Some(Orientation::Deg270)),
+        Orientation::Deg270
     );
 }
 
@@ -119,23 +119,23 @@ fn evdev_multitouch_state_machine_handles_two_slots_and_syn_dropped() {
         min_y: 0,
         max_y: 2000,
     };
-    let geom = DisplayGeometry::macbook_intel_2170x60(); // Deg270
+    let geom = DisplayGeometry::macbook_intel_2170x60(); // Deg90
     let mut mt = MtStateMachine::new(bounds, geom);
     let mut out = Vec::new();
 
-    // Slot 0 down at physical (500, 1800) -> Deg270 logical norm_x = 1 - 0.9 = 0.1, norm_y = 0.5
+    // Portrait digitizer (1000x2000): Slot 0 down at physical (500, 200) -> Deg90 logical norm_x = 0.1, norm_y = 0.5
     let events = [
-        raw_ev(1, 0, 3, 0x2f, 0),    // ABS_MT_SLOT 0
-        raw_ev(1, 0, 3, 0x39, 10),   // ABS_MT_TRACKING_ID 10
-        raw_ev(1, 0, 3, 0x35, 500),  // ABS_MT_POSITION_X
-        raw_ev(1, 0, 3, 0x36, 1800), // ABS_MT_POSITION_Y
-        raw_ev(1, 0, 0, 0, 0),       // SYN_REPORT
+        raw_ev(1, 0, 3, 0x2f, 0),   // ABS_MT_SLOT 0
+        raw_ev(1, 0, 3, 0x39, 10),  // ABS_MT_TRACKING_ID 10
+        raw_ev(1, 0, 3, 0x35, 500), // ABS_MT_POSITION_X
+        raw_ev(1, 0, 3, 0x36, 200), // ABS_MT_POSITION_Y
+        raw_ev(1, 0, 0, 0, 0),      // SYN_REPORT
         // Move slot 0 and press slot 1 simultaneously
-        raw_ev(1, 20_000, 3, 0x36, 1600),
+        raw_ev(1, 20_000, 3, 0x36, 400),
         raw_ev(1, 20_000, 3, 0x2f, 1),
         raw_ev(1, 20_000, 3, 0x39, 11),
         raw_ev(1, 20_000, 3, 0x35, 500),
-        raw_ev(1, 20_000, 3, 0x36, 400),
+        raw_ev(1, 20_000, 3, 0x36, 1600),
         raw_ev(1, 20_000, 0, 0, 0),
         // Lift slot 0
         raw_ev(1, 40_000, 3, 0x2f, 0),
@@ -169,6 +169,57 @@ fn evdev_multitouch_state_machine_handles_two_slots_and_syn_dropped() {
 
     assert_eq!(out[4].slot, 1);
     assert_eq!(out[4].phase, TouchPhase::Cancel);
+}
+
+#[test]
+fn evdev_landscape_digitizer_skips_display_axis_swap() {
+    // Intel T2 hid-multitouch (05ac:8302) exposes landscape axes (0..=32767 x 0..=127)
+    // even though the DRM panel is portrait (60x2170 -> Deg90).
+    let bounds = AbsAxisBounds {
+        min_x: 0,
+        max_x: 32767,
+        min_y: 0,
+        max_y: 127,
+    };
+    let geom = DisplayGeometry::macbook_intel_2170x60();
+    let mut mt = MtStateMachine::new(bounds, geom);
+    let mut out = Vec::new();
+
+    for ev in [
+        raw_ev(1, 0, 3, 0x2f, 0),
+        raw_ev(1, 0, 3, 0x39, 1),
+        raw_ev(1, 0, 3, 0x35, 983), // ~3% across from left (Esc)
+        raw_ev(1, 0, 3, 0x36, 64),  // ~50% down
+        raw_ev(1, 0, 0, 0, 0),
+        // Second finger with Y=0 (like T2 1D Touch Bar strip when Y never varies)
+        raw_ev(1, 10_000, 3, 0x2f, 1),
+        raw_ev(1, 10_000, 3, 0x39, 2),
+        raw_ev(1, 10_000, 3, 0x35, 16383),
+        raw_ev(1, 10_000, 3, 0x36, 0),
+        raw_ev(1, 10_000, 0, 0, 0),
+    ] {
+        mt.push_event(&ev, &mut out);
+    }
+
+    assert_eq!(out.len(), 2);
+    assert!((out[0].norm_x - 983.0 / 32767.0).abs() < 1e-4);
+    assert!((out[0].norm_y - 64.0 / 127.0).abs() < 1e-4);
+
+    // Once real Y variation was never seen (on a fresh 1D strip), Y=0 centers at 0.5
+    let mut mt_1d = MtStateMachine::new(bounds, geom);
+    let mut out_1d = Vec::new();
+    for ev in [
+        raw_ev(1, 0, 3, 0x2f, 0),
+        raw_ev(1, 0, 3, 0x39, 1),
+        raw_ev(1, 0, 3, 0x35, 983),
+        raw_ev(1, 0, 3, 0x36, 0),
+        raw_ev(1, 0, 0, 0, 0),
+    ] {
+        mt_1d.push_event(&ev, &mut out_1d);
+    }
+    assert_eq!(out_1d.len(), 1);
+    assert!((out_1d[0].norm_x - 983.0 / 32767.0).abs() < 1e-4);
+    assert!((out_1d[0].norm_y - 0.5).abs() < 1e-4);
 }
 
 #[test]
@@ -242,6 +293,54 @@ fn sysfs_backlight_discovery_and_oled_power_manager() {
     assert_eq!(pm.state(), OledPowerState::Active);
     assert!(!bl.is_blanked().unwrap());
     assert!((bl.brightness().unwrap() - 1.0).abs() < 0.02);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn coarse_appletb_backlight_preserves_nonzero_dim_step() {
+    let root = std::env::temp_dir().join(format!("pleamar-dfr-bl2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+
+    let appletb = root.join("appletb_backlight");
+    std::fs::create_dir_all(&appletb).unwrap();
+    std::fs::write(appletb.join("max_brightness"), "2\n").unwrap();
+    std::fs::write(appletb.join("brightness"), "2\n").unwrap();
+    std::fs::write(appletb.join("bl_power"), "0\n").unwrap();
+
+    let mut bl = SysfsBacklightBackend::open(BacklightConfig {
+        sysfs_root: root.clone(),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(bl.steps(), Some(2));
+
+    // Dimming (e.g. 0.15) must map to raw step 1 instead of turning off (0).
+    bl.set_brightness(0.15).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(appletb.join("brightness"))
+            .unwrap()
+            .trim(),
+        "1"
+    );
+
+    // Full active level maps to raw step 2.
+    bl.set_brightness(1.0).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(appletb.join("brightness"))
+            .unwrap()
+            .trim(),
+        "2"
+    );
+
+    // Explicit zero turns off.
+    bl.set_brightness(0.0).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(appletb.join("brightness"))
+            .unwrap()
+            .trim(),
+        "0"
+    );
 
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -227,6 +227,7 @@ impl Platform for DfrPlatform {
 
         let mut touch_bridge = TouchBridge::default();
         let mut touch_buf = Vec::with_capacity(16);
+        let debug_touch = std::env::var_os("PLEAMAR_DFR_DEBUG_TOUCH").is_some();
 
         while !self.shutdown.is_triggered() {
             if let Some(fn_src) = &self.fn_state_source
@@ -246,6 +247,12 @@ impl Platform for DfrPlatform {
                     && backend.poll_events(&mut touch_buf).is_ok()
                 {
                     for ev in &touch_buf {
+                        if debug_touch {
+                            eprintln!(
+                                "pleamar-dfr · rx touch slot={} {:?} xy=({:.1},{:.1})",
+                                ev.slot, ev.phase, ev.x, ev.y
+                            );
+                        }
                         for msg in touch_bridge.translate(*ev) {
                             if to_render.send(msg).is_err() {
                                 return;
