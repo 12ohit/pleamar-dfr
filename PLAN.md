@@ -63,7 +63,8 @@ This plan is broken into small, self-contained **Milestones (M0–M7)** designed
   - **User-session agent (`pleamar-dfr`):** runs in the user’s desktop session (`systemd --user`), parses `~/.config/pleamar-dfr/*.plm`, runs Luau + `wgpu`, and sends frames.
 - [ ] **M4.2:** Fallback behavior: when no user session is connected (e.g., TTY or display manager login screen), `pleamar-dfrd` renders a built-in minimal default `.plm` strip (Esc + Fn + brightness/volume).
 - [ ] **M4.3:** Provide `udev` rules and `systemd` system + user unit files.
-- **Gate:** User edits `~/.config/pleamar-dfr/` unprivileged and sees live updates on the Touch Bar; login screen/TTY still shows fallback strip.
+- [ ] **M4.4:** **OLED Pixel Shift & Burn-In Protection:** Add configurable periodic pixel shifting (`enable_pixel_shift`, orbital `±1..2 px` offset with OLED-black border fill and inverse touch compensation) in `pleamar-dfr-hal` / `pleamar-dfrd`, plus wire `OledPowerManager` (idle dim/blank + wake on activity) into `pleamar-dfrd` so both user `.plm` scenes and the TTY fallback strip are protected.
+- **Gate:** User edits `~/.config/pleamar-dfr/` unprivileged and sees live updates on the Touch Bar; login screen/TTY still shows fallback strip; pixel shift & idle dim/blank verified by unit tests.
 
 ### M5 — Desktop Integrations & Built-in Kado Touch Bar Theme
 **Goal:** Make the Touch Bar genuinely dynamic, app-aware, and aesthetically cohesive out of the box.
@@ -71,7 +72,7 @@ This plan is broken into small, self-contained **Milestones (M0–M7)** designed
   - `Fn` key state / layer switching (Control Strip <-> F1–F12).
   - Audio volume & mute (PipeWire / `wpctl` or native PipeWire bindings).
   - Media playback & scrubbing (MPRIS over D-Bus).
-  - Display & keyboard brightness, battery, clock, Wi-Fi/Bluetooth status.
+  - Display & keyboard brightness (including optional adaptive primary-display brightness tracking), battery, clock, Wi-Fi/Bluetooth status.
   - Active window / app-ID watcher (Hyprland, Sway, niri, KDE/KWin, GNOME Shell).
 - [ ] **M5.2:** Design and ship the default **Kado-styled `.plm` Touch Bar layout** (Esc, customizable Control Strip, expandable sliders for volume/brightness, MPRIS mini-player, and app-context buttons).
 - **Gate:** Touch Bar dynamically updates active app strip, media controls, and sliders in real time.

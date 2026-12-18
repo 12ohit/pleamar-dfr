@@ -8,7 +8,7 @@
 ## Current Status
 
 - **Phase:** Milestone M3 complete (`M3.1`–`M3.5`, mocked integration suite passing; physical MacBook hardware testing pending)
-- **Next Up:** `M4.1` — Unix socket / `memfd` IPC protocol (`pleamar-dfr-ipc`), privileged daemon (`pleamar-dfrd`) with TTY/greeter fallback strip, user-session agent (`pleamar-dfr`), and `udev`/`systemd` units.
+- **Next Up:** `M4.1`–`M4.4` — Unix socket / `memfd` IPC protocol (`pleamar-dfr-ipc`), privileged daemon (`pleamar-dfrd`) with TTY/greeter fallback strip + OLED pixel shift & power management, user-session agent (`pleamar-dfr`), and `udev`/`systemd` units.
 - **GitHub Status:** Pending user setup of `gh` CLI and license decision (`LICENSING.md`).
 
 ---
@@ -85,3 +85,8 @@
   - `recovery.rs`: `RecoverySupervisor` for `PrepareForSleep` suspend/resume and exponential-backoff hotplug re-acquisition.
 - Verified 7 mocked hardware integration tests in `crates/pleamar-dfr-hw/tests/hw_tests.rs` and `cargo clippy --workspace --all-targets --offline -- -D warnings`.
 - **Next Session Handoff:** Begin `M4` — design `pleamar-dfr-ipc`, implement `pleamar-dfrd` (with TTY/login fallback strip) and `pleamar-dfr` (user-session agent), and add `udev` + `systemd` unit files.
+
+### 2026-12-18 — Session 4b (Plan Update: OLED Pixel Shift Research)
+- Surveyed open-source Touch Bar daemons (`AsahiLinux/tiny-dfr` `EnablePixelShift` / `AdaptiveBrightness`, `dev-muhammad-adel/react-drm-for-touchbar` periodic pixel shifting + idle dim/off).
+- Added **M4.4** in `PLAN.md` and updated Section 5.4 of `ARCHITECTURE.md` to implement configurable orbital OLED pixel shifting (`±1..2 px` with OLED-black border fill and inverse touch compensation) at the HAL/daemon scanout layer, and added optional adaptive primary-display brightness tracking to **M5.1**.
+- **Next Session Handoff:** Begin `M4` (`M4.1`–`M4.4`) — `pleamar-dfr-ipc`, `pleamar-dfrd` (with fallback strip, `OledPowerManager`, and OLED pixel shift), `pleamar-dfr`, and `udev`/`systemd` units.

@@ -84,8 +84,9 @@ pleamar-dfr/
 3. **Zero-Copy Optimization (Future):**
    Use a `memfd` / shared ring buffer over the Unix socket between `pleamar-dfr` and `pleamar-dfrd` so frame transfer doesn't serialize large payloads over stream sockets.
 4. **OLED Burn-in & Battery:**
-   - Configurable idle dim timeout and full blank timeout.
-   - Wake immediately on Touch Bar touch or main keyboard/trackpad activity (configurable).
+   - Configurable idle dim timeout (`dim_after` + smooth fade) and full OLED blank timeout (`blank_after` via `bl_power` + `brightness = 0`).
+   - Configurable periodic **OLED Pixel Shift** at the HAL/scanout layer (orbital `±1..2 px` offset with OLED-black border fill and inverse touch compensation, protecting both user `.plm` scenes and the TTY/greeter fallback strip; cf. `tiny-dfr`'s `EnablePixelShift` and `react-drm-for-touchbar`).
+   - Wake immediately on Touch Bar touch or main keyboard/trackpad activity (configurable), plus optional adaptive primary-display brightness tracking.
    - Clean teardown/re-initialization on `systemd-logind` `PrepareForSleep` D-Bus signals.
 5. **Pleamar Upstream Coupling Check (`M0.2` — Resolved):**
    Audited `k4ditano/pleamar` (`v0.8.16`, BSD-3-Clause, Rust `edition = "2024"`, `wgpu = "30"`). Pleamar is a single library+binary crate that **already decouples** its `.plm` parser, Luau runtime, spring ticker, and `wgpu` SDF renderer from Wayland `layer-shell` via two public traits:
