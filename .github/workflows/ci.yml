@@ -25,6 +25,8 @@ jobs:
             pkg-config \
             libfontconfig1-dev \
             libwayland-dev \
+            libxkbcommon-dev \
+            libpam0g-dev \
             libvulkan-dev \
             mesa-vulkan-drivers
 
