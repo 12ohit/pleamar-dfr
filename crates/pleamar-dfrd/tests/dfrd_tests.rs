@@ -114,6 +114,9 @@ fn daemon_engine_fallback_ipc_pixel_shift_and_oled_power() {
         .unwrap(),
     ));
 
+    // Simulate a display left blanked by a previous daemon instance; DaemonEngine::new must unblank it.
+    sim.lock().unwrap().set_blanked(true).unwrap();
+
     let mut engine = DaemonEngine::new(
         DaemonConfig {
             socket_path: sock.clone(),
@@ -140,6 +143,7 @@ fn daemon_engine_fallback_ipc_pixel_shift_and_oled_power() {
         Box::new(SharedSim(sim.clone())),
     )
     .unwrap();
+    assert!(!sim.lock().unwrap().is_blanked().unwrap());
 
     // Fallback strip presented at startup.
     assert_eq!(sim.lock().unwrap().frame_count(), 1);
@@ -217,15 +221,29 @@ fn daemon_engine_fallback_ipc_pixel_shift_and_oled_power() {
     engine.step(t0 + Duration::from_secs(11));
     assert!(sim.lock().unwrap().is_blanked().unwrap());
 
-    // Touch wakes OLED immediately and forwards shift-compensated touch to IPC client!
+    // Touch while blanked wakes OLED immediately, but suppresses that waking gesture (Down/Move/Up)
+    // so it does not trigger an accidental button press.
     sim.lock()
         .unwrap()
         .push_logical_touch(0, TouchPhase::Down, 101.0, 30.0, 5000);
+    sim.lock()
+        .unwrap()
+        .push_logical_touch(0, TouchPhase::Up, 101.0, 30.0, 5020);
     engine.step(t0 + Duration::from_secs(12));
     assert!(!sim.lock().unwrap().is_blanked().unwrap());
 
     let mut touch_rx = IpcTouch(client.clone());
     let mut received = Vec::new();
+    std::thread::sleep(Duration::from_millis(15));
+    touch_rx.poll_events(&mut received).unwrap();
+    assert!(received.is_empty());
+
+    // Subsequent touch while awake forwards shift-compensated touch to IPC client!
+    let (sx, _sy) = engine.current_pixel_shift();
+    sim.lock()
+        .unwrap()
+        .push_logical_touch(0, TouchPhase::Down, 101.0, 30.0, 5100);
+    engine.step(t0 + Duration::from_secs(12) + Duration::from_millis(100));
     for _ in 0..20 {
         touch_rx.poll_events(&mut received).unwrap();
         if !received.is_empty() {
@@ -234,7 +252,7 @@ fn daemon_engine_fallback_ipc_pixel_shift_and_oled_power() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(received.len(), 1);
-    assert!((received[0].x - 100.0).abs() < 1e-3);
+    assert!((received[0].x - (101.0 - sx as f32)).abs() < 1e-3);
 
     // Drop client -> engine detects disconnect and reverts to fallback strip.
     drop(touch_rx);

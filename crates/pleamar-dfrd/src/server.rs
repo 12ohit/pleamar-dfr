@@ -5,13 +5,15 @@
 use crate::fallback::FallbackStrip;
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, KeyEmitter, Orientation,
-    PixelFormat, PixelShiftConfig, PixelShiftManager, TouchEvent, TouchInputBackend,
+    PixelFormat, PixelShiftConfig, PixelShiftManager, TouchEvent, TouchInputBackend, TouchPhase,
     apply_pixel_shift, transform_frame,
 };
-use pleamar_dfr_hw::{KeyboardMonitor, OledPowerConfig, OledPowerManager, read_backlight_level};
+use pleamar_dfr_hw::{
+    KeyboardMonitor, OledPowerConfig, OledPowerManager, OledPowerState, read_backlight_level,
+};
 use pleamar_dfr_ipc::IpcError;
 use pleamar_dfr_ipc::protocol::{ClientMessage, DaemonMessage, FrameAccumulator, PROTOCOL_VERSION};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -34,6 +36,10 @@ pub struct DaemonConfig {
     pub poll_interval: Duration,
     /// Scale Touch Bar brightness dynamically with primary display backlight when present.
     pub adaptive_brightness: bool,
+    /// Keep OLED awake and wake on physical keyboard presses (excluding `Fn` layer key).
+    pub wake_on_keyboard: bool,
+    /// Keep OLED awake and wake on mouse/trackpad motion, scroll, or button/touch activity.
+    pub wake_on_pointer: bool,
     /// Minimum Touch Bar brightness floor (`0.05..=1.0`) under adaptive brightness.
     pub min_adaptive_brightness: f32,
     /// Optional primary laptop display sysfs backlight directory for adaptive brightness.
@@ -51,6 +57,8 @@ impl Default for DaemonConfig {
             oled_power: OledPowerConfig::default(),
             poll_interval: Duration::from_millis(8),
             adaptive_brightness: true,
+            wake_on_keyboard: true,
+            wake_on_pointer: true,
             min_adaptive_brightness: 0.25,
             primary_backlight_dir: None,
             debug_touch: false,
@@ -75,7 +83,9 @@ pub struct DaemonEngine {
     shifted_scratch: Vec<u8>,
     fallback_phys_scratch: Vec<u8>,
     touch_buf: Vec<TouchEvent>,
+    suppressed_touch_slots: HashSet<u32>,
     keyboard: Option<KeyboardMonitor>,
+    last_keyboard_rescan: Instant,
     last_adaptive_check: Instant,
     last_primary_level: Option<f32>,
 }
@@ -128,10 +138,16 @@ impl DaemonEngine {
             shifted_scratch: vec![0u8; phys_len],
             fallback_phys_scratch: vec![0u8; phys_len],
             touch_buf: Vec::with_capacity(16),
+            suppressed_touch_slots: HashSet::new(),
             keyboard: None,
+            last_keyboard_rescan: now,
             last_adaptive_check: now,
             last_primary_level: None,
         };
+        if let Some(bl) = engine.backlight.as_deref_mut() {
+            let _ = bl.set_blanked(false);
+            let _ = bl.set_brightness(engine.config.oled_power.active_brightness);
+        }
         engine.render_fallback();
         Ok(engine)
     }
@@ -187,13 +203,27 @@ impl DaemonEngine {
         let Some(kbd) = self.keyboard.as_mut() else {
             return;
         };
+        let rescan_due = now.saturating_duration_since(self.last_keyboard_rescan)
+            >= Duration::from_secs(2)
+            || (kbd.needs_rescan()
+                && now.saturating_duration_since(self.last_keyboard_rescan)
+                    >= Duration::from_millis(250));
+        if rescan_due {
+            self.last_keyboard_rescan = now;
+            for (path, name) in kbd.rescan() {
+                println!("pleamar-dfrd · keyboard {} ({:?})", path.display(), name);
+            }
+        }
         let activity = kbd.poll();
-        if activity.any_key_activity
-            && let Some(bl) = self.backlight.as_deref_mut()
-        {
+        let should_wake = (self.config.wake_on_keyboard && activity.any_key_activity)
+            || (self.config.wake_on_pointer && activity.any_pointer_activity);
+        if should_wake && let Some(bl) = self.backlight.as_deref_mut() {
             let _ = self.oled_power.note_activity(now, bl);
         }
         if let Some(held) = activity.fn_state_changed {
+            if self.config.debug_touch {
+                eprintln!("pleamar-dfrd · fn_held={held}");
+            }
             if let Some(conn) = self.client.as_mut() {
                 if DaemonMessage::FnState(held)
                     .write_to(&mut conn.stream)
@@ -294,6 +324,7 @@ impl DaemonEngine {
             return;
         }
 
+        let was_blanked = self.oled_power.state() == OledPowerState::Blanked;
         if let Some(bl) = self.backlight.as_deref_mut() {
             let _ = self.oled_power.note_activity(now, bl);
         }
@@ -303,6 +334,29 @@ impl DaemonEngine {
         let lh = self.geometry.logical_height;
 
         for mut ev in self.touch_buf.drain(..) {
+            let suppress = match ev.phase {
+                TouchPhase::Down => {
+                    if was_blanked {
+                        self.suppressed_touch_slots.insert(ev.slot);
+                        true
+                    } else {
+                        self.suppressed_touch_slots.remove(&ev.slot);
+                        false
+                    }
+                }
+                TouchPhase::Move => self.suppressed_touch_slots.contains(&ev.slot),
+                TouchPhase::Up | TouchPhase::Cancel => self.suppressed_touch_slots.remove(&ev.slot),
+            };
+            if suppress {
+                if self.config.debug_touch {
+                    eprintln!(
+                        "pleamar-dfrd · touch slot={} {:?} suppressed (woke blanked display)",
+                        ev.slot, ev.phase
+                    );
+                }
+                continue;
+            }
+
             let (cx, cy) = self.pixel_shift.compensate_touch(ev.x, ev.y, lw, lh);
             ev.x = cx;
             ev.y = cy;

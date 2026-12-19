@@ -4,7 +4,8 @@ A Rust-based, declarative MacBook Touch Bar customizer for Linux (Intel T1, Inte
 
 > **Status:** Milestones `M0`–`M7` complete, licensed under **GPL-3.0-or-later**. Hardware testing on Apple Silicon M1/M2, Intel T2, and Intel T1 machines is tracked in [PROGRESS.md](PROGRESS.md).
 
-![Default Touch Bar Preview](docs/assets/default-preview.png)
+![Default Touch Bar Primary Layer (Esc + F1–F12)](docs/assets/default-preview.png)
+![Default Touch Bar Media Layer (Fn held)](docs/assets/default-media-preview.png)
 
 ## Architecture Overview
 

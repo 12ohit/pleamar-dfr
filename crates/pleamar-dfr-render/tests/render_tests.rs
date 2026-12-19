@@ -132,6 +132,20 @@ fn parse_watch_lines_and_actions() {
             key: KeyCode::RawEvdev(31),
         })
     );
+    assert_eq!(
+        parse_action_value("tap:mic_mute"),
+        Some(ActionEvent::Key {
+            key: KeyCode::RawEvdev(248),
+            action: KeyAction::Tap
+        })
+    );
+    assert_eq!(
+        parse_action_value("tap:search"),
+        Some(ActionEvent::Key {
+            key: KeyCode::RawEvdev(217),
+            action: KeyAction::Tap
+        })
+    );
     assert_eq!(parse_watch_line("fact other 1", "dfr_"), None);
     assert_eq!(parse_watch_line("? error", "dfr_"), None);
 }

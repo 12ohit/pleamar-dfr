@@ -23,6 +23,7 @@ pub use evdev::{
 };
 pub use keyboard::{
     KeyboardActivity, KeyboardMonitor, KeyboardStateTracker, matches_keyboard_input,
+    matches_pointer_input,
 };
 pub use recovery::{HardwareState, RecoveryAction, RecoveryConfig, RecoverySupervisor};
 pub use uinput::{UinputKeyEmitter, build_key_sequence, key_code_to_linux};

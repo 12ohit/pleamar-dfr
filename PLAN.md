@@ -74,7 +74,7 @@ This plan is broken into small, self-contained **Milestones (M0–M7)** designed
   - Media playback & scrubbing (MPRIS over D-Bus).
   - Display & keyboard brightness (including optional adaptive primary-display brightness tracking), battery, clock, Wi-Fi/Bluetooth status.
   - Active window / app-ID watcher (Hyprland, Sway, niri, KDE/KWin, GNOME Shell).
-- [x] **M5.2:** Design and ship the default **`tiny-dfr`-inspired `.plm` Touch Bar layout** (`Esc`, `Fn` toggle + `F1–F12` row, brightness, keyboard backlight, media controls, volume, and clock/battery status).
+- [x] **M5.2:** Design and ship the default **`tiny-dfr`-inspired `.plm` Touch Bar layout** (`Esc` + `F1–F12` primary layer and `Esc` + 12 equally spaced Media icons while `Fn` is held: brightness, mic mute, search, keyboard backlight, media controls, and volume).
 - **Gate:** Touch Bar dynamically updates active app strip, media controls, and sliders in real time.
 
 ### M6 — Packaging, Hardware Compatibility Guide & Documentation

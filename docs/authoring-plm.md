@@ -96,7 +96,7 @@ on("press:esc", function() emit_key("esc") end)
 on("press:new_tab", function() emit_key("ctrl+t") end)
 ```
 
-Supported key names include `esc`, `f1`–`f24`, `bright_down`, `bright_up`, `kbd_illum_down`, `kbd_illum_up`, `prev`, `play_pause`, `next`, `mute`, `vol_down`, `vol_up`, `tab`, `enter`, `space`, `left`/`right`/`up`/`down`, common letters (`b`, `c`, `f`, `l`, `n`, `p`, `r`, `s`, `t`, `w`), numeric `evdev` codes, and modifier prefixes (`ctrl+`, `shift+`, `alt+`, `super+`).
+Supported key names include `esc`, `f1`–`f24`, `bright_down`, `bright_up`, `kbd_illum_down`, `kbd_illum_up`, `mic_mute`, `search`, `prev`, `play_pause`, `next`, `mute`, `vol_down`, `vol_up`, `tab`, `enter`, `space`, `left`/`right`/`up`/`down`, common letters (`b`, `c`, `f`, `l`, `n`, `p`, `r`, `s`, `t`, `w`), numeric `evdev` codes, and modifier prefixes (`ctrl+`, `shift+`, `alt+`, `super+`).
 
 ---
 

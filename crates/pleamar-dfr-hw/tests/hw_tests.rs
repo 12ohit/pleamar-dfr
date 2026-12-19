@@ -9,7 +9,7 @@ use pleamar_dfr_hw::{
     KeyboardStateTracker, MtStateMachine, OledPowerConfig, OledPowerManager, OledPowerState,
     RecoveryAction, RecoveryConfig, RecoverySupervisor, SysfsBacklightBackend, build_key_sequence,
     discover_primary_backlight_dir, infer_orientation, is_touchbar_drm_driver, key_code_to_linux,
-    matches_keyboard_input, matches_touchbar_input, read_backlight_level,
+    matches_keyboard_input, matches_pointer_input, matches_touchbar_input, read_backlight_level,
 };
 use std::time::{Duration, Instant};
 
@@ -445,6 +445,7 @@ fn keyboard_tracker_detects_fn_and_activity() {
         a1,
         KeyboardActivity {
             any_key_activity: true,
+            any_pointer_activity: false,
             fn_state_changed: None,
         }
     );
@@ -455,6 +456,7 @@ fn keyboard_tracker_detects_fn_and_activity() {
         a2,
         KeyboardActivity {
             any_key_activity: true,
+            any_pointer_activity: false,
             fn_state_changed: Some(true),
         }
     );
@@ -465,8 +467,41 @@ fn keyboard_tracker_detects_fn_and_activity() {
         a3,
         KeyboardActivity {
             any_key_activity: false,
+            any_pointer_activity: false,
             fn_state_changed: Some(false),
         }
     );
     assert!(!tracker.is_fn_held());
+
+    // Pointer/trackpad matching excludes Touch Bar digitizers and virtual devices.
+    assert!(matches_pointer_input(
+        "Apple Inc. Apple Internal Keyboard / Trackpad",
+        0x05ac,
+        0x027b,
+        true
+    ));
+    assert!(!matches_pointer_input(
+        "Apple Inc. Touch Bar Display Touchpad",
+        0x05ac,
+        0x8302,
+        true
+    ));
+    assert!(!matches_pointer_input(
+        "pleamar-dfr virtual keyboard",
+        0x05ac,
+        0xdf01,
+        true
+    ));
+
+    let p1 = KeyboardStateTracker::process_pointer_events(&[raw_ev(4, 0, 2, 0, -4)]);
+    assert_eq!(
+        p1,
+        KeyboardActivity {
+            any_key_activity: false,
+            any_pointer_activity: true,
+            fn_state_changed: None,
+        }
+    );
+    let p2 = KeyboardStateTracker::process_pointer_events(&[raw_ev(5, 0, 3, 0x35, 1200)]);
+    assert!(p2.any_pointer_activity);
 }

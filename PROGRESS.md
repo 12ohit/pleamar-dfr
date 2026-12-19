@@ -102,8 +102,7 @@
 ### 2026-12-18 — Session 6 (M5: Desktop Integrations & Default `.plm` Theme)
 - Implemented hardware `Fn` (`KEY_FN`) & wake-on-key monitor (`pleamar-dfr-hw/src/keyboard.rs`), primary-display backlight discovery for adaptive brightness (`discover_primary_backlight_dir`), `DaemonMessage::FnState` IPC streaming, and `fn_state_source` -> `ToRender::ExternalFact("fn_held", ...)` + modifier shortcut parsing (`ctrl+t`, `alt+left`, etc.) in `pleamar-dfr-render`.
 - Implemented the default Touch Bar theme in `themes/default/touchbar.plm` and `themes/default/touchbar.luau`:
-  - `Esc` + `Fn` layer switch (`F1–F12` function row vs Control Strip)
-  - Active window / app-context shortcuts (`window` service), MPRIS mini-player, Brightness & Volume controls, and live Clock/Battery status.
+  - Primary layer (`Esc` + `F1–F12`) and `Fn`-held Media layer (`Esc` + 12 equally spaced buttons: brightness, mic mute, search, keyboard backlight, previous/play-pause/next, mute, volume down/up).
 - Updated `pleamar-dfr` to fall back cleanly to `/usr/share/pleamar-dfr/themes/default/touchbar.plm` / `./themes/default/touchbar.plm`.
 - Verified **27** workspace tests (`cargo test --workspace --offline`), `cargo clippy -- -D warnings`, and rendered `themes/default/touchbar.plm` live into `SimulatorBackend`.
 - **Next Session Handoff:** Begin `M6` — write hardware setup docs (`docs/` for Asahi M1/M2, Intel T2, Intel T1), `.plm` Touch Bar widget authoring guide, and packaging manifests (`PKGBUILD`, Nix flake, etc.).
@@ -119,6 +118,6 @@
 - **What changed:**
   - Selected **GPL-3.0-or-later** (`M7.1`), added canonical GNU GPL v3 text in `LICENSE`, added third-party attribution in `NOTICE`, and set `license = "GPL-3.0-or-later"` / `repository = "https://github.com/12ohit/pleamar-dfr"` in `Cargo.toml`, `crates/*/Cargo.toml`, `packaging/arch/PKGBUILD`, `packaging/fedora/pleamar-dfr.spec`, and `flake.nix`.
   - Added GitHub Actions CI workflow (`.github/workflows/ci.yml`) running `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace` (`M7.2`).
-  - Captured a live default Touch Bar screenshot (`docs/assets/default-preview.png`) from `pleamar-dfrd --simulator` + `pleamar-dfr` and linked it in `README.md`.
+  - Captured live default Touch Bar screenshots (`docs/assets/default-preview.png` and `docs/assets/default-media-preview.png`) and linked them in `README.md`.
   - Scrubbed commit authorship to `12ohit <53574579+12ohit@users.noreply.github.com>`, audited the repository for personal data, and published publicly to `https://github.com/12ohit/pleamar-dfr` (`M7.3`).
 - **Next Session Handoff:** Hardware testing on Asahi Linux (M1/M2), `t2linux` (Intel T2), and Intel T1 (`sunplex07/appletbdrm`).

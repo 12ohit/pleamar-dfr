@@ -29,6 +29,8 @@ fn print_help() {
          \t--snapshot PATH      PNG snapshot path when running with --simulator\n\
          \t--no-pixel-shift     Disable periodic OLED pixel shift\n\
          \t--no-adaptive-brightness  Disable tracking primary screen backlight\n\
+         \t--no-wake-on-keyboard     Do not keep OLED awake / wake on keyboard activity\n\
+         \t--no-wake-on-pointer      Do not keep OLED awake / wake on mouse or trackpad activity\n\
          \t--dim-after SECS     Idle seconds before OLED dimming (default: 45)\n\
          \t--blank-after SECS   Idle seconds before OLED blanking (default: 60)\n\
          \t--orientation DEG    Override display rotation (0, 90, 180, 270)\n\
@@ -48,6 +50,8 @@ fn main() {
         oled_power: OledPowerConfig::default(),
         poll_interval: Duration::from_millis(8),
         adaptive_brightness: true,
+        wake_on_keyboard: true,
+        wake_on_pointer: true,
         min_adaptive_brightness: 0.25,
         primary_backlight_dir: None,
         debug_touch: std::env::var_os("PLEAMAR_DFRD_DEBUG_TOUCH").is_some(),
@@ -87,6 +91,8 @@ fn main() {
             }
             "--no-pixel-shift" => cfg.pixel_shift.enabled = false,
             "--no-adaptive-brightness" => cfg.adaptive_brightness = false,
+            "--no-wake-on-keyboard" => cfg.wake_on_keyboard = false,
+            "--no-wake-on-pointer" | "--no-wake-on-mouse" => cfg.wake_on_pointer = false,
             "--dim-after" => {
                 let secs: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
                     eprintln!("--dim-after requires integer seconds");
@@ -212,6 +218,7 @@ fn main() {
         cfg.primary_backlight_dir = discover_primary_backlight_dir(&BacklightConfig::default());
     }
 
+    let watch_pointer = cfg.wake_on_pointer;
     let mut engine = DaemonEngine::new(
         cfg,
         backends.display,
@@ -223,7 +230,10 @@ fn main() {
         eprintln!("pleamar-dfrd: failed to start IPC daemon: {e}");
         std::process::exit(1);
     });
-    if !simulator_mode && let Ok(kbd) = KeyboardMonitor::open_all() {
+    if !simulator_mode && let Ok(kbd) = KeyboardMonitor::open_with_options(watch_pointer) {
+        for (path, name) in kbd.devices() {
+            println!("pleamar-dfrd · input {} ({:?})", path.display(), name);
+        }
         engine.set_keyboard_monitor(kbd);
     }
 
