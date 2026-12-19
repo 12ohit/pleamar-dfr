@@ -37,8 +37,8 @@ fn print_help() {
 /// 1. Explicit `--scene PATH`
 /// 2. `$PLEAMAR_DFR_SCENE`
 /// 3. `$XDG_CONFIG_HOME/pleamar-dfr/touchbar.plm` (or `~/.config/pleamar-dfr/touchbar.plm`)
-/// 4. `/usr/share/pleamar-dfr/themes/kado-default/touchbar.plm`
-/// 5. `./themes/kado-default/touchbar.plm`
+/// 4. `/usr/share/pleamar-dfr/themes/default/touchbar.plm`
+/// 5. `./themes/default/touchbar.plm`
 #[must_use]
 pub fn resolve_scene_path(explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = explicit {
@@ -62,8 +62,8 @@ pub fn resolve_scene_path(explicit: Option<&Path>) -> Option<PathBuf> {
         }
     }
     for system_candidate in [
-        Path::new("/usr/share/pleamar-dfr/themes/kado-default/touchbar.plm"),
-        Path::new("themes/kado-default/touchbar.plm"),
+        Path::new("/usr/share/pleamar-dfr/themes/default/touchbar.plm"),
+        Path::new("themes/default/touchbar.plm"),
     ] {
         if system_candidate.is_file() {
             return Some(system_candidate.to_path_buf());

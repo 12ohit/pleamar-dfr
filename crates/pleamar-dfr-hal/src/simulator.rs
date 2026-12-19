@@ -298,7 +298,7 @@ impl KeyEmitter for SimulatorBackend {
     }
 }
 
-/// Kado-styled OLED Touch Bar test strip layout descriptor.
+/// OLED Touch Bar test strip layout descriptor.
 #[derive(Debug, Clone, Copy)]
 pub struct TestStripButton {
     pub x0: f32,
@@ -307,7 +307,7 @@ pub struct TestStripButton {
     pub accent: bool,
 }
 
-/// Default interactive zones on the Kado test strip (scaled to `width`).
+/// Default interactive zones on the test strip (scaled to `width`).
 #[must_use]
 pub fn default_test_strip_buttons(width: u32) -> [TestStripButton; 8] {
     let w = width as f32;
@@ -329,19 +329,19 @@ pub fn default_test_strip_buttons(width: u32) -> [TestStripButton; 8] {
     })
 }
 
-/// Renders a Kado-styled Touch Bar test strip (`Rgba8888`) for simulator verification.
+/// Renders a monochrome OLED Touch Bar test strip (`Rgba8888`) for simulator verification.
 ///
-/// Uses dark OLED surface tokens (`#0B0B0E` background, `#1A1A20` pill surface,
-/// `#2E2E38` hairline border, `#3B82F6` Kado blue accent).
+/// Uses dark OLED keycap tokens (`#000000` background, `#222224` keycap surface,
+/// `#3A3A3E` hairline border, `#4C4C52` active highlight).
 #[must_use]
-pub fn render_kado_test_strip(width: u32, height: u32, active_button: Option<usize>) -> Vec<u8> {
+pub fn render_default_test_strip(width: u32, height: u32, active_button: Option<usize>) -> Vec<u8> {
     let mut buf = vec![0u8; width as usize * height as usize * 4];
-    let bg = [11u8, 11, 14, 255];
-    let surface = [26u8, 26, 32, 255];
-    let surface_active = [59u8, 130, 246, 255];
-    let border = [46u8, 46, 56, 255];
-    let pill_accent = [30u8, 58, 108, 255];
-    let glyph = [228u8, 228, 231, 255];
+    let bg = [0u8, 0, 0, 255];
+    let surface = [34u8, 34, 36, 255];
+    let surface_active = [76u8, 76, 82, 255];
+    let border = [58u8, 58, 62, 255];
+    let pill_accent = [46u8, 46, 50, 255];
+    let glyph = [245u8, 245, 247, 255];
 
     let (pixels, _) = buf.as_chunks_mut::<4>();
     for pixel in pixels {

@@ -4,7 +4,8 @@ use pleamar_dfr_hal::{
     KeyEmitter, LoggedKeyEvent, Orientation, PixelFormat, PixelShiftConfig, PixelShiftManager,
     SimulatorBackend, SimulatorConfig, TouchInputBackend, TouchPhase, apply_pixel_shift,
     convert_pixel, map_logical_to_physical_norm, map_physical_to_logical,
-    map_physical_to_logical_norm, render_kado_test_strip, transform_frame, transform_frame_to_vec,
+    map_physical_to_logical_norm, render_default_test_strip, transform_frame,
+    transform_frame_to_vec,
 };
 use std::time::{Duration, Instant};
 
@@ -177,7 +178,7 @@ fn transform_frame_rejects_bad_buffer_sizes() {
 #[test]
 fn png_encoder_handles_multiblock_touchbar_strip() {
     // 2170 * 60 * 4 = 520,800 bytes -> spans multiple 65,535-byte DEFLATE stored blocks.
-    let strip = render_kado_test_strip(2170, 60, Some(0));
+    let strip = render_default_test_strip(2170, 60, Some(0));
     let png = encode_rgba_png(&strip, 2170, 60).unwrap();
     assert_eq!(&png[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
     assert_eq!(&png[12..16], b"IHDR");
@@ -201,7 +202,7 @@ fn simulator_end_to_end_display_touch_backlight_keys() {
     .unwrap();
 
     // Render upright logical strip -> rotate to physical XRGB8888 -> present -> recover upright RGBA.
-    let logical = render_kado_test_strip(geom.logical_width, geom.logical_height, Some(2));
+    let logical = render_default_test_strip(geom.logical_width, geom.logical_height, Some(2));
     let (pw, ph, phys) = transform_frame_to_vec(
         &logical,
         geom.logical_width,

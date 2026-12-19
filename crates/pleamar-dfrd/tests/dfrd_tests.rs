@@ -1,7 +1,7 @@
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, KeyAction, KeyCode, KeyEmitter,
     LoggedKeyEvent, Orientation, PixelFormat, PixelShiftConfig, SimulatorBackend, SimulatorConfig,
-    TouchEvent, TouchInputBackend, TouchPhase, render_kado_test_strip, transform_frame_to_vec,
+    TouchEvent, TouchInputBackend, TouchPhase, render_default_test_strip, transform_frame_to_vec,
 };
 use pleamar_dfr_hw::OledPowerConfig;
 use pleamar_dfr_ipc::{IpcClient, IpcDisplay, IpcTouch};
@@ -173,7 +173,7 @@ fn daemon_engine_fallback_ipc_pixel_shift_and_oled_power() {
     assert!(engine.has_client());
 
     // Submit a frame from client -> engine presents it.
-    let logical = render_kado_test_strip(geom.logical_width, geom.logical_height, Some(0));
+    let logical = render_default_test_strip(geom.logical_width, geom.logical_height, Some(0));
     let (pw, ph, phys) = transform_frame_to_vec(
         &logical,
         geom.logical_width,

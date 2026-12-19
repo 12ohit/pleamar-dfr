@@ -3,11 +3,11 @@ language 0.1
 scene TouchBarSample {
     surface { size: 2170, 60 }
 
-    let bg = #0b0b0e
-    let pill = #1a1a20
-    let pill_accent = #1e3a6c
-    let active = #3b82f6
-    let ink = #f4f4f5
+    let bg = #000000
+    let pill = #222224
+    let pill_accent = #36363a
+    let active = #4c4c52
+    let ink = #f5f5f7
 
     text dfr_action = ""
     fact playing = false

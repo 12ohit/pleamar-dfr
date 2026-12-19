@@ -23,7 +23,7 @@ pleamar-dfr/
 │   ├── pleamar-dfrd/           # Privileged hardware daemon (DRM master, uinput, TTY/greeter fallback)
 │   └── pleamar-dfr/            # User-session daemon (user ~/.config/pleamar-dfr/*.plm, MPRIS, PipeWire, WM IPC)
 ├── themes/
-│   └── kado-default/           # Default Kado design-system .plm + .luau Touch Bar layout
+│   └── default/                # Default tiny-dfr-inspired .plm + .luau Touch Bar layout
 ├── systemd/                    # System & user service units + udev rules
 └── docs/                       # Hardware guides (Asahi M1/M2, Intel T2, Intel T1)
 ```

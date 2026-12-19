@@ -39,4 +39,4 @@ Before publishing `pleamar-dfr` to GitHub, we need to choose a license that is c
 - Pick **MIT OR Apache-2.0** if you want standard Rust ecosystem ergonomics + patent protection.
 - Pick **GPL-3.0-or-later** if preventing closed-source forks is your top priority.
 
-> **Note:** Whichever license you pick, check any icon packs or fonts bundled with the default Kado Touch Bar theme (for example, Material icons are Apache-2.0, Nerd Fonts / SIL OFL fonts have their own terms) and document third-party asset licenses in `NOTICE` / `README.md`.
+> **Note:** Whichever license you pick, check any icon packs or fonts bundled with the default Touch Bar theme (for example, Material icons are Apache-2.0, Nerd Fonts / SIL OFL fonts have their own terms) and document third-party asset licenses in `NOTICE` / `README.md`.

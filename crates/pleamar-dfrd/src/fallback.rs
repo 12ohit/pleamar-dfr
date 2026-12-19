@@ -1,4 +1,4 @@
-//! Built-in Kado-styled TTY/greeter fallback Touch Bar strip rendered by
+//! Built-in monochrome TTY/greeter fallback Touch Bar strip rendered by
 //! `pleamar-dfrd` when no user-session `pleamar-dfr` client is connected.
 
 use pleamar_dfr_hal::{BacklightBackend, KeyAction, KeyCode, KeyEmitter, TouchEvent, TouchPhase};
@@ -138,12 +138,12 @@ impl FallbackStrip {
     #[must_use]
     pub fn render_rgba(&self) -> Vec<u8> {
         let mut buf = vec![0u8; self.width as usize * self.height as usize * 4];
-        let bg = [11u8, 11, 14, 255];
-        let surface = [26u8, 26, 32, 255];
-        let surface_accent = [30u8, 58, 108, 255];
-        let active = [59u8, 130, 246, 255];
-        let border = [46u8, 46, 56, 255];
-        let ink = [244u8, 244, 245, 255];
+        let bg = [0u8, 0, 0, 255];
+        let surface = [34u8, 34, 36, 255];
+        let surface_accent = [46u8, 46, 50, 255];
+        let active = [76u8, 76, 82, 255];
+        let border = [58u8, 58, 62, 255];
+        let ink = [245u8, 245, 247, 255];
 
         let (pixels, _) = buf.as_chunks_mut::<4>();
         for p in pixels {

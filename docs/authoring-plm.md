@@ -2,10 +2,10 @@
 
 `pleamar-dfr` renders user scenes from `~/.config/pleamar-dfr/touchbar.plm` (and an optional adjacent `touchbar.luau`) using [Pleamar](https://github.com/k4ditano/pleamar), hot-reloading automatically whenever you save either file.
 
-To start customizing from the built-in theme, copy [themes/kado-default/](../themes/kado-default/):
+To start customizing from the built-in theme, copy [themes/default/](../themes/default/):
 ```bash
 mkdir -p ~/.config/pleamar-dfr
-cp themes/kado-default/* ~/.config/pleamar-dfr/
+cp themes/default/* ~/.config/pleamar-dfr/
 ```
 
 ---
@@ -30,23 +30,21 @@ scene TouchBar {
 
 ---
 
-## 2. Kado Design Tokens
+## 2. Default OLED Palette Tokens
 
-Keep widgets cohesive on OLED glass with the Kado dark OLED palette:
+Keep widgets cohesive on OLED glass with the default monochrome keycap palette (matching `tiny-dfr`'s look and feel):
 
 | Token | Hex | Role |
 | :--- | :--- | :--- |
-| `bg` | `#0b0b0e` | Deep OLED black canvas |
-| `surface` | `#16161c` | Passive pill / status container |
-| `surface_hi` | `#1f2029` | Interactive button resting fill |
-| `accent_soft` | `#1e3a6c` | Subtle highlighted pill (e.g. `esc`, active media) |
-| `accent` | `#3b82f6` | Pressed / active Kado blue |
-| `emerald` | `#10b981` | Playing / online indicator |
-| `amber` | `#f59e0b` | Muted / low-battery warning |
-| `ink` | `#f4f4f5` | Primary label text |
-| `muted` | `#a1a1aa` | Secondary label text |
+| `bg` | `#000000` | True OLED black canvas |
+| `key_fill` | `#222224` | Keycap resting fill |
+| `key_active` | `#36363a` | Toggled / active keycap fill (e.g. `fn`, active media, muted) |
+| `key_pressed` | `#4c4c52` | Pressed keycap highlight |
+| `key_border` | `#3a3a3e` | Crisp 1px keycap outline |
+| `ink` | `#f5f5f7` | Primary label and icon stroke/fill |
+| `muted` | `#a1a1a6` | Secondary status text (e.g. battery %) |
 
-Pair `body { color: ...; rim: 8%; box { ...; corner: 12 } }` with `~calm` springs for tactile press compression without jarring jumps.
+Pair `body { color: ...; border: 1, key_border; box { ...; corner: 10 } }` with `~calm` springs for responsive touch feedback.
 
 ---
 
@@ -55,9 +53,9 @@ Pair `body { color: ...; rim: 8%; box { ...; corner: 12 } }` with `~calm` spring
 ### Pressable Pill Button
 ```plm
 body {
-    color: mix(surface_hi, accent, my_btn.pressed)
-    rim: 8%
-    box { at: 460, 30; size: 126 - 5 * my_btn.pressed, 42; corner: 12 }
+    color: mix(key_fill, key_pressed, my_btn.pressed)
+    border: 1, key_border
+    box { at: 460, 30; size: 126 - 4 * my_btn.pressed, 44; corner: 10 }
 }
 text "Action" { at: 460, 30; anchor: center; size: 14; color: ink }
 zone box my_btn { at: 460, 30; size: 130, 46; corner: 12 }

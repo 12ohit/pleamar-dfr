@@ -1,0 +1,218 @@
+language 0.1
+
+scene TouchBar {
+    surface { size: 2170, 60 }
+
+    permissions {
+        services: "audio", "media", "battery", "clock"
+    }
+
+    // Set to false to show F1-F12 by default and media keys while Fn is held
+    // (mirrors tiny-dfr's MediaLayerDefault setting).
+    let media_layer_default = true
+
+    // Pure OLED black canvas & monochrome keycap palette
+    let bg = #000000
+    let key_fill = #222224
+    let key_active = #36363a
+    let key_pressed = #4c4c52
+    let key_border = #3a3a3e
+    let ink = #f5f5f7
+    let muted = #a1a1a6
+
+    // Outbound key bridge watched by pleamar-dfr-render
+    text dfr_action = ""
+
+    // Layer state (driven by hardware KEY_FN or on-screen fn button)
+    fact fn_held = false
+    let show_media = if(media_layer_default, not fn_held, fn_held)
+
+    // Live system status populated by touchbar.luau
+    fact media_playing = false
+    fact audio_muted = false
+    text clock_text = "00:00"
+    text battery_text = ""
+    fact battery_present = false
+
+    // Subtle spring feedback on key press
+    prop esc_pulse = 0 ~calm
+    prop fn_pulse = 0 ~calm
+    prop play_pulse = 0 ~calm
+
+    event fn_tap ->
+
+    // True OLED black background
+    box { from: 0, 0; size: 2170, 60; color: bg }
+
+    // ── Fixed Left Cluster: esc + fn ──────────────────────────────────────
+    body {
+        color: mix(key_fill, key_pressed, max(esc.pressed, esc_pulse))
+        border: 1, key_border
+        box { at: 64, 30; size: 104 - 4 * esc.pressed, 44 - 2 * esc.pressed; corner: 10 }
+    }
+    text "esc" { at: 64, 30; anchor: center; size: 16; weight: 600; color: ink }
+    zone box esc { at: 64, 30; size: 108, 58; corner: 10; label: "Escape"; role: button }
+    on press esc { esc_pulse: 1 }
+    on release esc { esc_pulse: 0 }
+
+    body {
+        color: mix(if(fn_held, key_active, key_fill), key_pressed, max(fn_btn.pressed, fn_pulse))
+        border: 1, key_border
+        box { at: 168, 30; size: 80 - 4 * fn_btn.pressed, 44 - 2 * fn_btn.pressed; corner: 10 }
+    }
+    text "fn" { at: 168, 30; anchor: center; size: 16; weight: 600; color: ink }
+    zone box fn_btn { at: 168, 30; size: 84, 58; corner: 10; label: "Fn layer toggle"; role: toggle }
+    on press fn_btn { toggle fn_held; fn_pulse: 1 }
+    on release fn_btn { fn_pulse: 0 }
+
+    // ── Mode A: Control / Media Strip ─────────────────────────────────────
+    group {
+        size: 2170, 60
+        show: show_media
+
+        // Display Brightness Down / Up
+        body {
+            color: mix(key_fill, key_pressed, bright_down.pressed)
+            border: 1, key_border
+            box { at: 299, 30; size: 142 - 4 * bright_down.pressed, 44 - 2 * bright_down.pressed; corner: 10 }
+        }
+        arc { at: 299, 30; radius: 4; span: 360deg; width: 1.8; color: ink }
+        line { from: 299, 21.5; to: 299, 23.5; width: 1.8; color: ink }
+        line { from: 299, 36.5; to: 299, 38.5; width: 1.8; color: ink }
+        line { from: 290.5, 30; to: 292.5, 30; width: 1.8; color: ink }
+        line { from: 305.5, 30; to: 307.5, 30; width: 1.8; color: ink }
+        line { from: 293, 24; to: 294.4, 25.4; width: 1.8; color: ink }
+        line { from: 305, 24; to: 303.6, 25.4; width: 1.8; color: ink }
+        line { from: 293, 36; to: 294.4, 34.6; width: 1.8; color: ink }
+        line { from: 305, 36; to: 303.6, 34.6; width: 1.8; color: ink }
+        zone box bright_down { at: 299, 30; size: 144, 58; corner: 10; label: "Brightness down"; role: button }
+
+        body {
+            color: mix(key_fill, key_pressed, bright_up.pressed)
+            border: 1, key_border
+            box { at: 453, 30; size: 142 - 4 * bright_up.pressed, 44 - 2 * bright_up.pressed; corner: 10 }
+        }
+        arc { at: 453, 30; radius: 5; span: 360deg; width: 2; color: ink }
+        line { from: 453, 18.5; to: 453, 22; width: 2; color: ink }
+        line { from: 453, 38; to: 453, 41.5; width: 2; color: ink }
+        line { from: 441.5, 30; to: 445, 30; width: 2; color: ink }
+        line { from: 461, 30; to: 464.5, 30; width: 2; color: ink }
+        line { from: 444.9, 21.9; to: 447.3, 24.3; width: 2; color: ink }
+        line { from: 461.1, 21.9; to: 458.7, 24.3; width: 2; color: ink }
+        line { from: 444.9, 38.1; to: 447.3, 35.7; width: 2; color: ink }
+        line { from: 461.1, 38.1; to: 458.7, 35.7; width: 2; color: ink }
+        zone box bright_up { at: 453, 30; size: 144, 58; corner: 10; label: "Brightness up"; role: button }
+
+        // Keyboard Backlight Down / Up
+        body {
+            color: mix(key_fill, key_pressed, kbd_illum_down.pressed)
+            border: 1, key_border
+            box { at: 631, 30; size: 142 - 4 * kbd_illum_down.pressed, 44 - 2 * kbd_illum_down.pressed; corner: 10 }
+        }
+        box { at: 631, 37; size: 18, 2.5; corner: 1; color: ink }
+        line { from: 631, 26; to: 631, 31; width: 1.8; color: ink }
+        line { from: 622, 28; to: 625, 32; width: 1.8; color: ink }
+        line { from: 640, 28; to: 637, 32; width: 1.8; color: ink }
+        zone box kbd_illum_down { at: 631, 30; size: 144, 58; corner: 10; label: "Keyboard backlight down"; role: button }
+
+        body {
+            color: mix(key_fill, key_pressed, kbd_illum_up.pressed)
+            border: 1, key_border
+            box { at: 785, 30; size: 142 - 4 * kbd_illum_up.pressed, 44 - 2 * kbd_illum_up.pressed; corner: 10 }
+        }
+        box { at: 785, 37; size: 20, 2.5; corner: 1; color: ink }
+        line { from: 785, 22; to: 785, 31; width: 2; color: ink }
+        line { from: 777, 24; to: 780.5, 31.5; width: 2; color: ink }
+        line { from: 793, 24; to: 789.5, 31.5; width: 2; color: ink }
+        line { from: 772, 29; to: 776.5, 33; width: 2; color: ink }
+        line { from: 798, 29; to: 793.5, 33; width: 2; color: ink }
+        zone box kbd_illum_up { at: 785, 30; size: 144, 58; corner: 10; label: "Keyboard backlight up"; role: button }
+
+        // Media Previous / Play-Pause / Next
+        body {
+            color: mix(key_fill, key_pressed, prev_btn.pressed)
+            border: 1, key_border
+            box { at: 963, 30; size: 142 - 4 * prev_btn.pressed, 44 - 2 * prev_btn.pressed; corner: 10 }
+        }
+        box { at: 954, 30; size: 3, 15; corner: 1; color: ink }
+        path { at: 958, 30; color: ink; move 0, 0; line 12, -7.5; line 12, 7.5; close }
+        zone box prev_btn { at: 963, 30; size: 144, 58; corner: 10; label: "Previous track"; role: button }
+
+        body {
+            color: mix(if(media_playing, key_active, key_fill), key_pressed, max(play_btn.pressed, play_pulse))
+            border: 1, key_border
+            box { at: 1117, 30; size: 142 - 4 * play_btn.pressed, 44 - 2 * play_btn.pressed; corner: 10 }
+        }
+        path { at: 1111, 30; color: ink; show: not media_playing; move 0, -8.5; line 15, 0; line 0, 8.5; close }
+        box { at: 1112, 30; size: 4.5, 16; corner: 1; color: ink; show: media_playing }
+        box { at: 1122, 30; size: 4.5, 16; corner: 1; color: ink; show: media_playing }
+        zone box play_btn { at: 1117, 30; size: 144, 58; corner: 10; label: "Play or pause"; role: button }
+        on press play_btn { play_pulse: 1 }
+        on release play_btn { play_pulse: 0 }
+
+        body {
+            color: mix(key_fill, key_pressed, next_btn.pressed)
+            border: 1, key_border
+            box { at: 1271, 30; size: 142 - 4 * next_btn.pressed, 44 - 2 * next_btn.pressed; corner: 10 }
+        }
+        path { at: 1261, 30; color: ink; move 0, -7.5; line 12, 0; line 0, 7.5; close }
+        box { at: 1277, 30; size: 3, 15; corner: 1; color: ink }
+        zone box next_btn { at: 1271, 30; size: 144, 58; corner: 10; label: "Next track"; role: button }
+
+        // Volume Mute / Down / Up
+        body {
+            color: mix(if(audio_muted, key_active, key_fill), key_pressed, mute_btn.pressed)
+            border: 1, key_border
+            box { at: 1449, 30; size: 142 - 4 * mute_btn.pressed, 44 - 2 * mute_btn.pressed; corner: 10 }
+        }
+        path { at: 1437, 30; color: ink; move 0, -3.5; line 5, -3.5; line 10, -8; line 10, 8; line 5, 3.5; line 0, 3.5; close }
+        line { from: 1451, 26; to: 1459, 34; width: 2; color: ink }
+        line { from: 1459, 26; to: 1451, 34; width: 2; color: ink }
+        zone box mute_btn { at: 1449, 30; size: 144, 58; corner: 10; label: "Mute audio"; role: toggle }
+
+        body {
+            color: mix(key_fill, key_pressed, vol_down.pressed)
+            border: 1, key_border
+            box { at: 1603, 30; size: 142 - 4 * vol_down.pressed, 44 - 2 * vol_down.pressed; corner: 10 }
+        }
+        path { at: 1595, 30; color: ink; move 0, -3.5; line 5, -3.5; line 10, -8; line 10, 8; line 5, 3.5; line 0, 3.5; close }
+        arc { at: 1605, 30; radius: 6; span: 100deg; rotate: 90deg; width: 2; color: ink }
+        zone box vol_down { at: 1603, 30; size: 144, 58; corner: 10; label: "Volume down"; role: button }
+
+        body {
+            color: mix(key_fill, key_pressed, vol_up.pressed)
+            border: 1, key_border
+            box { at: 1757, 30; size: 142 - 4 * vol_up.pressed, 44 - 2 * vol_up.pressed; corner: 10 }
+        }
+        path { at: 1747, 30; color: ink; move 0, -3.5; line 5, -3.5; line 10, -8; line 10, 8; line 5, 3.5; line 0, 3.5; close }
+        arc { at: 1757, 30; radius: 5.5; span: 100deg; rotate: 90deg; width: 2; color: ink }
+        arc { at: 1757, 30; radius: 10; span: 100deg; rotate: 90deg; width: 2; color: ink }
+        zone box vol_up { at: 1757, 30; size: 144, 58; corner: 10; label: "Volume up"; role: button }
+
+        // Right Status Key (Clock + Battery, matching tiny-dfr Time pill)
+        body {
+            color: key_fill
+            border: 1, key_border
+            box { from: 1872, 8; size: 286, 44; corner: 10 }
+        }
+        text battery_text { at: 1936, 30; anchor: center; size: 14; weight: 500; color: muted; show: battery_present }
+        text clock_text { at: if(battery_present, 2076, 2015), 30; anchor: center; size: 16; weight: 600; color: ink }
+    }
+
+    // ── Mode B: F1–F12 Function Row ───────────────────────────────────────
+    group {
+        size: 2170, 60
+        show: not show_media
+
+        repeat k in 0..12 {
+            body {
+                color: mix(key_fill, key_pressed, fn_key.$k.pressed)
+                border: 1, key_border
+                box { at: 303 + k * 162, 30; size: 150 - 4 * fn_key.$k.pressed, 44 - 2 * fn_key.$k.pressed; corner: 10 }
+            }
+            text "F{k + 1}" { at: 303 + k * 162, 30; anchor: center; size: 16; weight: 600; color: ink }
+            zone box fn_key.$k { at: 303 + k * 162, 30; size: 152, 58; corner: 10; label: "Function key"; role: button }
+            on press fn_key.$k { emit fn_tap(k + 1) }
+        }
+    }
+}

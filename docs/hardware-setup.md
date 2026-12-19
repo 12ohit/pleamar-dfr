@@ -35,7 +35,7 @@
 
 ## 2. Installing `udev` Rules & `systemd` Services
 
-1. Install binaries (`pleamar-dfrd`, `pleamar-dfr`) to `/usr/bin/` and copy `themes/kado-default/` to `/usr/share/pleamar-dfr/themes/kado-default/`.
+1. Install binaries (`pleamar-dfrd`, `pleamar-dfr`) to `/usr/bin/` and copy `themes/default/` to `/usr/share/pleamar-dfr/themes/default/`.
 2. Install `udev` and `systemd` unit files from [systemd/](../systemd/):
    ```bash
    sudo install -Dm644 systemd/99-pleamar-dfr.rules /usr/lib/udev/rules.d/99-pleamar-dfr.rules
@@ -49,7 +49,7 @@
    systemctl --user enable --now pleamar-dfr.service
    ```
 
-When no user session is active (e.g. TTY or GDM/SDDM/greetd login screen), `pleamar-dfrd` automatically renders its built-in Kado fallback strip (`Esc`, `Fn` <-> `F1–F12`, brightness, play/pause, mute, volume).
+When no user session is active (e.g. TTY or GDM/SDDM/greetd login screen), `pleamar-dfrd` automatically renders its built-in fallback strip (`Esc`, `Fn` <-> `F1–F12`, brightness, play/pause, mute, volume).
 
 ---
 
@@ -69,7 +69,7 @@ Run the two-process stack locally using `--simulator`:
 ```bash
 pleamar-dfrd --simulator --socket /tmp/dfrd.sock --snapshot /tmp/touchbar.png
 # In another terminal:
-pleamar-dfr --socket /tmp/dfrd.sock --scene themes/kado-default/touchbar.plm
+pleamar-dfr --socket /tmp/dfrd.sock --scene themes/default/touchbar.plm
 ```
 
 ### Validate a Custom `.plm` Scene

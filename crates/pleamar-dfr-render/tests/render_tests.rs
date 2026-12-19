@@ -17,10 +17,9 @@ fn validate_sample_touchbar_scene_compiles() {
 }
 
 #[test]
-fn validate_kado_default_theme_compiles() {
-    let theme =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes/kado-default/touchbar.plm");
-    let summary = validate_scene(&theme).expect("themes/kado-default/touchbar.plm should compile");
+fn validate_default_theme_compiles() {
+    let theme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes/default/touchbar.plm");
+    let summary = validate_scene(&theme).expect("themes/default/touchbar.plm should compile");
     assert_eq!(summary.surface_count, 1);
     assert!(summary.zone_count >= 20);
     assert!(summary.prop_count >= 3);

@@ -4,7 +4,7 @@ A Rust-based, declarative MacBook Touch Bar customizer for Linux (Intel T1, Inte
 
 > **Status:** Milestones `M0`–`M7` complete, licensed under **GPL-3.0-or-later**. Hardware testing on Apple Silicon M1/M2, Intel T2, and Intel T1 machines is tracked in [PROGRESS.md](PROGRESS.md).
 
-![Kado Default Touch Bar Preview](docs/assets/kado-default-preview.png)
+![Default Touch Bar Preview](docs/assets/default-preview.png)
 
 ## Architecture Overview
 
@@ -15,7 +15,7 @@ A Rust-based, declarative MacBook Touch Bar customizer for Linux (Intel T1, Inte
 - **`pleamar-dfr-hw`** — Linux DRM/KMS dumb-buffer scanout (`appletbdrm`, `adp`), `evdev`/`libinput` multitouch, `/sys/class/backlight`, and `/dev/uinput` virtual keyboard.
 - **`pleamar-dfr-ipc`** — Shared frame/event/control protocol over Unix socket between `pleamar-dfrd` and `pleamar-dfr`.
 - **`pleamar-dfrd`** — Privileged hardware daemon (holds DRM master, `evdev`, `uinput`, OLED pixel shift & idle dimming/blanking, and a minimal TTY/greeter fallback strip).
-- **`pleamar-dfr`** — User-session daemon loading `~/.config/pleamar-dfr/*.plm` with PipeWire, MPRIS, and Wayland/X11 desktop integrations, styled with the Kado design system.
+- **`pleamar-dfr`** — User-session daemon loading `~/.config/pleamar-dfr/*.plm` with PipeWire, MPRIS, and Wayland/X11 desktop integrations, shipping with a familiar `tiny-dfr`-inspired default layout.
 
 ## Quickstart & Installation
 
@@ -28,8 +28,8 @@ sudo install -Dm755 target/release/pleamar-dfr /usr/bin/pleamar-dfr
 sudo install -Dm644 systemd/99-pleamar-dfr.rules /usr/lib/udev/rules.d/99-pleamar-dfr.rules
 sudo install -Dm644 systemd/pleamar-dfrd.service /usr/lib/systemd/system/pleamar-dfrd.service
 sudo install -Dm644 systemd/pleamar-dfr.service /usr/lib/systemd/user/pleamar-dfr.service
-sudo install -Dm644 themes/kado-default/touchbar.plm /usr/share/pleamar-dfr/themes/kado-default/touchbar.plm
-sudo install -Dm644 themes/kado-default/touchbar.luau /usr/share/pleamar-dfr/themes/kado-default/touchbar.luau
+sudo install -Dm644 themes/default/touchbar.plm /usr/share/pleamar-dfr/themes/default/touchbar.plm
+sudo install -Dm644 themes/default/touchbar.luau /usr/share/pleamar-dfr/themes/default/touchbar.luau
 ```
 
 Enable the services:
@@ -50,7 +50,7 @@ systemctl --user enable --now pleamar-dfr.service
 
 ```bash
 cargo run -p pleamar-dfrd -- --simulator --snapshot /tmp/touchbar-sim.png
-cargo run -p pleamar-dfr -- --check themes/kado-default/touchbar.plm
+cargo run -p pleamar-dfr -- --check themes/default/touchbar.plm
 ```
 
 ## Building & Testing
@@ -64,7 +64,7 @@ cargo test --workspace
 ## Documentation
 
 - [docs/hardware-setup.md](docs/hardware-setup.md) — Hardware setup & troubleshooting (Asahi M1/M2, `t2linux`, Intel T1 `sunplex07/appletbdrm` / `ibridge-switcher`, OLED burn-in flags)
-- [docs/authoring-plm.md](docs/authoring-plm.md) — `.plm` Touch Bar authoring guide (dimensions, Kado tokens, gestures, `dfr_action`, Luau API)
+- [docs/authoring-plm.md](docs/authoring-plm.md) — `.plm` Touch Bar authoring guide (dimensions, OLED tokens, gestures, `dfr_action`, Luau API)
 - [PLAN.md](PLAN.md) — Milestone plan (`M0`–`M7`)
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Technical architecture and Pleamar integration design
 - [PROGRESS.md](PROGRESS.md) — Current implementation status and session log

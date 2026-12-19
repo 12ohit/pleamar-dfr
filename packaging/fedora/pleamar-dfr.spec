@@ -38,8 +38,8 @@ install -Dm644 systemd/99-pleamar-dfr.rules %{buildroot}%{_udevrulesdir}/99-plea
 install -Dm644 systemd/pleamar-dfrd.service %{buildroot}%{_unitdir}/pleamar-dfrd.service
 install -Dm644 systemd/pleamar-dfr.service %{buildroot}%{_userunitdir}/pleamar-dfr.service
 
-install -Dm644 themes/kado-default/touchbar.plm %{buildroot}%{_datadir}/pleamar-dfr/themes/kado-default/touchbar.plm
-install -Dm644 themes/kado-default/touchbar.luau %{buildroot}%{_datadir}/pleamar-dfr/themes/kado-default/touchbar.luau
+install -Dm644 themes/default/touchbar.plm %{buildroot}%{_datadir}/pleamar-dfr/themes/default/touchbar.plm
+install -Dm644 themes/default/touchbar.luau %{buildroot}%{_datadir}/pleamar-dfr/themes/default/touchbar.luau
 
 %post
 %systemd_post pleamar-dfrd.service
@@ -58,8 +58,8 @@ install -Dm644 themes/kado-default/touchbar.luau %{buildroot}%{_datadir}/pleamar
 %{_udevrulesdir}/99-pleamar-dfr.rules
 %{_unitdir}/pleamar-dfrd.service
 %{_userunitdir}/pleamar-dfr.service
-%{_datadir}/pleamar-dfr/themes/kado-default/touchbar.plm
-%{_datadir}/pleamar-dfr/themes/kado-default/touchbar.luau
+%{_datadir}/pleamar-dfr/themes/default/touchbar.plm
+%{_datadir}/pleamar-dfr/themes/default/touchbar.luau
 
 %changelog
 * Fri Dec 18 2026 pleamar-dfr contributors - 0.1.0-1

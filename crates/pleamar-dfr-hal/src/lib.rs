@@ -13,7 +13,7 @@ pub use geometry::{
     map_physical_to_logical, map_physical_to_logical_norm, transform_frame, transform_frame_to_vec,
 };
 pub use pixel_shift::{PixelShiftConfig, PixelShiftManager, apply_pixel_shift};
-pub use simulator::{LoggedKeyEvent, SimulatorBackend, SimulatorConfig, render_kado_test_strip};
+pub use simulator::{LoggedKeyEvent, SimulatorBackend, SimulatorConfig, render_default_test_strip};
 pub use traits::{
     BacklightBackend, DisplayBackend, FrameSlice, KeyAction, KeyCode, KeyEmitter, TouchEvent,
     TouchInputBackend, TouchPhase,

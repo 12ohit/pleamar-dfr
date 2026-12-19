@@ -12,7 +12,7 @@ This plan is broken into small, self-contained **Milestones (M0–M7)** designed
 2. **Hardware-Independent Development First:** Every rendering, layout, rotation, and input pipeline must be testable on a standard Linux machine (via an offscreen PNG/window preview + simulated touch backend) before requiring physical Touch Bar hardware.
 3. **Clean Privilege Separation:** Hardware I/O (DRM master, `evdev`/`libinput`, `/dev/uinput`, `/sys/class/backlight`) stays minimal and isolated from user-session `.plm` + Luau scripts, PipeWire, MPRIS, and Wayland/X11 window-focus integrations.
 4. **Pure Rust Tooling:** All binaries, daemons, and helper utilities are written in Rust.
-5. **Kado Design System:** Default Touch Bar themes, tokens, and widgets follow the Kado design system.
+5. **Familiar Out-of-the-Box Experience:** The default shipped Touch Bar theme follows a clean, `tiny-dfr`-inspired OLED monochrome aesthetic so users feel at home immediately without configuration.
 
 ---
 
@@ -66,7 +66,7 @@ This plan is broken into small, self-contained **Milestones (M0–M7)** designed
 - [x] **M4.4:** **OLED Pixel Shift & Burn-In Protection:** Add configurable periodic pixel shifting (`enable_pixel_shift`, orbital `±1..2 px` offset with OLED-black border fill and inverse touch compensation) in `pleamar-dfr-hal` / `pleamar-dfrd`, plus wire `OledPowerManager` (idle dim/blank + wake on activity) into `pleamar-dfrd` so both user `.plm` scenes and the TTY fallback strip are protected.
 - **Gate:** User edits `~/.config/pleamar-dfr/` unprivileged and sees live updates on the Touch Bar; login screen/TTY still shows fallback strip; pixel shift & idle dim/blank verified by unit tests.
 
-### M5 — Desktop Integrations & Built-in Kado Touch Bar Theme
+### M5 — Desktop Integrations & Built-in Default Touch Bar Theme
 **Goal:** Make the Touch Bar genuinely dynamic, app-aware, and aesthetically cohesive out of the box.
 - [x] **M5.1:** Expose desktop/system data sources to Luau:
   - `Fn` key state / layer switching (Control Strip <-> F1–F12).
@@ -74,7 +74,7 @@ This plan is broken into small, self-contained **Milestones (M0–M7)** designed
   - Media playback & scrubbing (MPRIS over D-Bus).
   - Display & keyboard brightness (including optional adaptive primary-display brightness tracking), battery, clock, Wi-Fi/Bluetooth status.
   - Active window / app-ID watcher (Hyprland, Sway, niri, KDE/KWin, GNOME Shell).
-- [x] **M5.2:** Design and ship the default **Kado-styled `.plm` Touch Bar layout** (Esc, customizable Control Strip, expandable sliders for volume/brightness, MPRIS mini-player, and app-context buttons).
+- [x] **M5.2:** Design and ship the default **`tiny-dfr`-inspired `.plm` Touch Bar layout** (`Esc`, `Fn` toggle + `F1–F12` row, brightness, keyboard backlight, media controls, volume, and clock/battery status).
 - **Gate:** Touch Bar dynamically updates active app strip, media controls, and sliders in real time.
 
 ### M6 — Packaging, Hardware Compatibility Guide & Documentation
@@ -83,7 +83,7 @@ This plan is broken into small, self-contained **Milestones (M0–M7)** designed
   - Asahi Linux (M1/M2)
   - `t2linux` (Intel T2 2018–2020)
   - Intel T1 (2016–2017, documenting required `sunplex07/appletbdrm` / `t1-touchbar` / `ibridge-switcher` kernel prerequisites)
-- [x] **M6.2:** `.plm` authoring guide for Touch Bar widgets (dimensions, touch gestures, Kado tokens, Luau API).
+- [x] **M6.2:** `.plm` authoring guide for Touch Bar widgets (dimensions, touch gestures, OLED tokens, Luau API).
 - [x] **M6.3:** Packaging files (Arch `PKGBUILD` / Fedora COPR spec / Nix flake or Cargo install instructions).
 
 ### M7 — License Selection & GitHub Publication

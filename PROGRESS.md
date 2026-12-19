@@ -22,7 +22,7 @@
 | **M2** | Pleamar offscreen `wgpu` renderer + `.plm` host | `[x]` Done | Live `.plm` + Luau + `wgpu` SDF strip verified in `SimulatorBackend` |
 | **M3** | Linux DRM/KMS + `evdev`/`libinput` + `uinput` | `[x]` Done (mocked) | UAPI backend complete & tested via mocks; real T1/T2/Asahi hardware run pending |
 | **M4** | Privilege split (`pleamar-dfrd` <-> session IPC) | `[x]` Done | IPC, fallback strip (`Esc`+`Fn`), `udev`/`systemd`, OLED pixel shift & idle power |
-| **M5** | Desktop integrations + Kado default `.plm` theme | `[x]` Done | `KEY_FN` layer, adaptive brightness, MPRIS/PipeWire/window + `themes/kado-default/` |
+| **M5** | Desktop integrations + default `.plm` theme | `[x]` Done | `KEY_FN` layer, adaptive brightness, MPRIS/PipeWire/window + `themes/default/` |
 | **M6** | Hardware docs (T1/T2/Asahi) & packaging | `[x]` Done | Docs in `docs/`; Arch, Fedora, and Nix manifests added |
 | **M7** | Finalize license & publish to GitHub | `[x]` Done | `GPL-3.0-or-later`, `NOTICE`, CI workflow, preview PNG & `12ohit/pleamar-dfr` |
 
@@ -62,7 +62,7 @@
   - `traits.rs`: `DisplayBackend`, `TouchInputBackend`, `BacklightBackend`, `KeyEmitter`, `FrameSlice`, `TouchEvent`, `KeyCode`, `KeyAction`.
   - `geometry.rs`: `Orientation` (0°/90°/180°/270°), `PixelFormat` (`Rgba8888`, `Bgra8888`, `Xrgb8888`, `Argb8888`), `DisplayGeometry` (with `macbook_intel_2170x60` & `apple_silicon_2008x64` presets), `transform_frame`, and inverse touch coordinate mapping (`map_physical_to_logical*`).
   - `png.rs`: Zero-dependency pure-Rust 8-bit RGBA PNG encoder (multi-block stored DEFLATE + CRC32 + Adler32).
-  - `simulator.rs` & `examples/preview_strip.rs`: `SimulatorBackend` implementing all 4 HAL traits with PNG snapshot export, physical/logical touch queuing, backlight state history, key logging, and a Kado-styled OLED Touch Bar test strip renderer.
+  - `simulator.rs` & `examples/preview_strip.rs`: `SimulatorBackend` implementing all 4 HAL traits with PNG snapshot export, physical/logical touch queuing, backlight state history, key logging, and an OLED Touch Bar test strip renderer.
 - Verified 7 integration tests in `crates/pleamar-dfr-hal/tests/hal_tests.rs`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo run -p pleamar-dfr-hal --example preview_strip`.
 - **Next Session Handoff:** Begin `M2` in `crates/pleamar-dfr-render` — add `pleamar` git dependency (`default-features = false, features = ["luau"]`), implement `pleamar::Platform` + `pleamar::Frames` offscreen `wgpu` host, and render a live `.plm` Touch Bar scene into `SimulatorBackend`.
 
@@ -72,7 +72,7 @@
   - `DfrPlatform` (`pleamar::Platform`) & `OffscreenFrames` (`pleamar::Frames`) with double-buffered offscreen `wgpu::Texture`s (`Bgra8Unorm`), cached 256-byte-aligned readback staging buffer, `rotate_dirty_rect`, and single-pass rotation/packing into `DisplayBackend`.
   - `TouchBridge` forwarding primary-slot `TouchEvent`s to `ToRender::Pointer` / `ToRender::Button`, plus `spawn_action_watcher` (`watch 0 dfr_`) forwarding `.plm`/Luau `dfr_action` and `dfr_key_*` updates to `KeyEmitter`.
   - Built-in debounced `.plm` + `.luau` hot-reload via `pleamar::run_with` (`scenes::from_file::watch`).
-- Added Kado-styled sample scene (`examples/touchbar_sample.plm` + `examples/touchbar_sample.luau`), `examples/live_render.rs`, and 4 unit/validation tests in `tests/render_tests.rs`.
+- Added sample scene (`examples/touchbar_sample.plm` + `examples/touchbar_sample.luau`), `examples/live_render.rs`, and 4 unit/validation tests in `tests/render_tests.rs`.
 - Verified live Vulkan offscreen rendering (`2170x60` -> rotated `60x2170 Xrgb8888`) and simulated touch reactions (`Esc` and `PlayPause`) in `SimulatorBackend`, visually inspected output PNG.
 - **Next Session Handoff:** Begin `M3` in `crates/pleamar-dfr-hw` — implement Linux DRM/KMS discovery & dumb-buffer scanout (`appletbdrm` / `adp`), `evdev` multitouch input, `/sys/class/backlight`, `/dev/uinput` virtual keyboard, and suspend/resume recovery.
 
@@ -94,24 +94,24 @@
 ### 2026-12-18 — Session 5 (M4: Privilege Split, IPC, Fallback Strip, OLED Pixel Shift & Systemd/Udev)
 - Implemented `crates/pleamar-dfr-hal/src/pixel_shift.rs` (`PixelShiftConfig`, `PixelShiftManager` 1px adjacent orbital schedule, `compensate_touch`, `apply_pixel_shift` with OLED-black border fill).
 - Implemented `crates/pleamar-dfr-ipc` (`protocol.rs` length-prefixed binary framing + `FrameAccumulator` for non-blocking partial reads of 520 KB frames, `client.rs` `IpcClient` + `IpcDisplay`/`IpcTouch`/`IpcKeys`/`IpcBacklight` HAL adapters).
-- Implemented `crates/pleamar-dfrd` (`DaemonEngine`, built-in Kado `FallbackStrip` with `Esc` + `Fn` `F1–F12` toggle + `Br-/Br+/Play/Mute/Vol-/Vol+`, `PixelShiftManager`, `OledPowerManager`, and `--simulator` mode).
+- Implemented `crates/pleamar-dfrd` (`DaemonEngine`, built-in `FallbackStrip` with `Esc` + `Fn` `F1–F12` toggle + `Br-/Br+/Play/Mute/Vol-/Vol+`, `PixelShiftManager`, `OledPowerManager`, and `--simulator` mode).
 - Implemented `crates/pleamar-dfr` (user-session daemon resolving `~/.config/pleamar-dfr/touchbar.plm` and running `pleamar-dfr-render` over IPC) plus `systemd/99-pleamar-dfr.rules`, `systemd/pleamar-dfrd.service`, and `systemd/pleamar-dfr.service`.
 - Verified **25** workspace tests (`hal_tests`, `hw_tests`, `ipc_tests`, `render_tests`, `dfrd_tests`), `cargo clippy -- -D warnings`, and a live two-process `pleamar-dfrd` <-> `pleamar-dfr` smoke run over Unix socket.
-- **Next Session Handoff:** Begin `M5` — design and implement `themes/kado-default/` (`touchbar.plm` + `touchbar.luau`) wired to Pleamar's desktop services (`audio`, `media`, `battery`, `brightness`, `network`, `bluetooth`, `clock`, `window`, plus `Fn` key state and optional adaptive brightness).
+- **Next Session Handoff:** Begin `M5` — design and implement `themes/default/` (`touchbar.plm` + `touchbar.luau`) wired to Pleamar's desktop services (`audio`, `media`, `battery`, `brightness`, `network`, `bluetooth`, `clock`, `window`, plus `Fn` key state and optional adaptive brightness).
 
-### 2026-12-18 — Session 6 (M5: Desktop Integrations & Kado Default `.plm` Theme)
+### 2026-12-18 — Session 6 (M5: Desktop Integrations & Default `.plm` Theme)
 - Implemented hardware `Fn` (`KEY_FN`) & wake-on-key monitor (`pleamar-dfr-hw/src/keyboard.rs`), primary-display backlight discovery for adaptive brightness (`discover_primary_backlight_dir`), `DaemonMessage::FnState` IPC streaming, and `fn_state_source` -> `ToRender::ExternalFact("fn_held", ...)` + modifier shortcut parsing (`ctrl+t`, `alt+left`, etc.) in `pleamar-dfr-render`.
-- Implemented the default Kado Touch Bar theme in `themes/kado-default/touchbar.plm` and `themes/kado-default/touchbar.luau`:
+- Implemented the default Touch Bar theme in `themes/default/touchbar.plm` and `themes/default/touchbar.luau`:
   - `Esc` + `Fn` layer switch (`F1–F12` function row vs Control Strip)
-  - Active window / app-context shortcuts (`window` service), MPRIS mini-player with interactive scrubbing (`media` + `media.seek`), expandable Brightness & Volume slider drawers (`brightness`, `audio`), and live Clock, Battery, Network, and Bluetooth telemetry.
-- Updated `pleamar-dfr` to fall back cleanly to `/usr/share/pleamar-dfr/themes/kado-default/touchbar.plm` / `./themes/kado-default/touchbar.plm`.
-- Verified **27** workspace tests (`cargo test --workspace --offline`), `cargo clippy -- -D warnings`, and rendered `themes/kado-default/touchbar.plm` live into `SimulatorBackend` (visually inspected PNG showing live clock, battery, brightness, MPRIS, and app strip).
+  - Active window / app-context shortcuts (`window` service), MPRIS mini-player, Brightness & Volume controls, and live Clock/Battery status.
+- Updated `pleamar-dfr` to fall back cleanly to `/usr/share/pleamar-dfr/themes/default/touchbar.plm` / `./themes/default/touchbar.plm`.
+- Verified **27** workspace tests (`cargo test --workspace --offline`), `cargo clippy -- -D warnings`, and rendered `themes/default/touchbar.plm` live into `SimulatorBackend`.
 - **Next Session Handoff:** Begin `M6` — write hardware setup docs (`docs/` for Asahi M1/M2, Intel T2, Intel T1), `.plm` Touch Bar widget authoring guide, and packaging manifests (`PKGBUILD`, Nix flake, etc.).
 
 ### Session 7 — M6 Complete (Hardware Docs, Authoring Guide & Packaging)
 - **What changed:**
   - Added hardware setup and troubleshooting guide (`docs/hardware-setup.md`) covering Asahi M1/M2 (`adp`/`apple_z2`), `t2linux` Intel T2 (`apple_bce`/`appletbdrm`/`hid_appletb_kbd`/`hid_appletb_bl`), Intel T1 (`sunplex07/appletbdrm`/`t1-touchbar`/`ibridge-switcher`), `udev`/`systemd` setup, OLED burn-in mitigation flags, and `--simulator`/`--check` diagnostics (`M6.1`).
-  - Added `.plm` Touch Bar authoring guide (`docs/authoring-plm.md`) covering `2170x60` & `2008x64` sizing, Kado palette tokens, `zone box` touch targets & sliders, `fact fn_held`, `dfr_action` key/shortcut emission, and Luau `sys.watch`/`sys.call` providers (`M6.2`).
+  - Added `.plm` Touch Bar authoring guide (`docs/authoring-plm.md`) covering `2170x60` & `2008x64` sizing, OLED palette tokens, `zone box` touch targets & sliders, `fact fn_held`, `dfr_action` key/shortcut emission, and Luau `sys.watch`/`sys.call` providers (`M6.2`).
   - Added packaging files for Arch (`packaging/arch/PKGBUILD`), Fedora RPM (`packaging/fedora/pleamar-dfr.spec`), and Nix (`flake.nix`), plus updated `README.md` with Cargo build/install and service enablement instructions (`M6.3`).
 - **Next Session Handoff:** Begin `M7` — confirm license choice from `LICENSING.md`, add `LICENSE` and CI checks, and publish to GitHub via `gh`.
 
@@ -119,6 +119,6 @@
 - **What changed:**
   - Selected **GPL-3.0-or-later** (`M7.1`), added canonical GNU GPL v3 text in `LICENSE`, added third-party attribution in `NOTICE`, and set `license = "GPL-3.0-or-later"` / `repository = "https://github.com/12ohit/pleamar-dfr"` in `Cargo.toml`, `crates/*/Cargo.toml`, `packaging/arch/PKGBUILD`, `packaging/fedora/pleamar-dfr.spec`, and `flake.nix`.
   - Added GitHub Actions CI workflow (`.github/workflows/ci.yml`) running `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace` (`M7.2`).
-  - Captured a live Kado default Touch Bar screenshot (`docs/assets/kado-default-preview.png`) from `pleamar-dfrd --simulator` + `pleamar-dfr` and linked it in `README.md`.
+  - Captured a live default Touch Bar screenshot (`docs/assets/default-preview.png`) from `pleamar-dfrd --simulator` + `pleamar-dfr` and linked it in `README.md`.
   - Scrubbed commit authorship to `12ohit <53574579+12ohit@users.noreply.github.com>`, audited the repository for personal data, and published publicly to `https://github.com/12ohit/pleamar-dfr` (`M7.3`).
 - **Next Session Handoff:** Hardware testing on Asahi Linux (M1/M2), `t2linux` (Intel T2), and Intel T1 (`sunplex07/appletbdrm`).

@@ -1,11 +1,11 @@
-//! Renders a Kado-styled Touch Bar test strip into the M1 desktop preview
+//! Renders a monochrome OLED Touch Bar test strip into the desktop preview
 //! simulator, simulates touch & key events, and saves a PNG snapshot.
 
 use pleamar_dfr_hal::simulator::default_test_strip_buttons;
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, KeyAction, KeyCode, KeyEmitter,
     Orientation, PixelFormat, SimulatorBackend, SimulatorConfig, TouchInputBackend, TouchPhase,
-    render_kado_test_strip, transform_frame_to_vec,
+    render_default_test_strip, transform_frame_to_vec,
 };
 use std::path::PathBuf;
 
@@ -30,10 +30,10 @@ fn main() -> pleamar_dfr_hal::Result<()> {
         verbose: true,
     })?;
 
-    // Render Kado test strip with button index 5 (PlayPause) highlighted, then rotate + pack
+    // Render test strip with button index 5 (PlayPause) highlighted, then rotate + pack
     // into native panel format (60x2170 XRGB8888) just like the real hardware pipeline.
     let logical_rgba =
-        render_kado_test_strip(geometry.logical_width, geometry.logical_height, Some(5));
+        render_default_test_strip(geometry.logical_width, geometry.logical_height, Some(5));
     let (phys_w, phys_h, phys_bytes) = transform_frame_to_vec(
         &logical_rgba,
         geometry.logical_width,

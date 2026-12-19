@@ -39,8 +39,8 @@
             install -Dm644 systemd/99-pleamar-dfr.rules $out/lib/udev/rules.d/99-pleamar-dfr.rules
             install -Dm644 systemd/pleamar-dfrd.service $out/lib/systemd/system/pleamar-dfrd.service
             install -Dm644 systemd/pleamar-dfr.service $out/lib/systemd/user/pleamar-dfr.service
-            install -Dm644 themes/kado-default/touchbar.plm $out/share/pleamar-dfr/themes/kado-default/touchbar.plm
-            install -Dm644 themes/kado-default/touchbar.luau $out/share/pleamar-dfr/themes/kado-default/touchbar.luau
+            install -Dm644 themes/default/touchbar.plm $out/share/pleamar-dfr/themes/default/touchbar.plm
+            install -Dm644 themes/default/touchbar.luau $out/share/pleamar-dfr/themes/default/touchbar.luau
           '';
 
           meta = with pkgs.lib; {
