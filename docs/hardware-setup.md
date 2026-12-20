@@ -49,7 +49,7 @@
    systemctl --user enable --now pleamar-dfr.service
    ```
 
-When no user session is active (e.g. TTY or GDM/SDDM/greetd login screen), `pleamar-dfrd` automatically renders its built-in fallback strip (`Esc`, `Fn` <-> `F1–F12`, brightness, play/pause, mute, volume).
+When no user session is active (e.g. TTY or GDM/SDDM/greetd login screen), `pleamar-dfrd` automatically renders a built-in fallback strip matching `themes/default/` (`esc` + `F1–F12` by default, switching to `esc` + 12 media controls when hardware `Fn` is held).
 
 ---
 

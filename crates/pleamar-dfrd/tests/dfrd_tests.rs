@@ -47,48 +47,82 @@ impl KeyEmitter for SharedSim {
 }
 
 #[test]
-fn fallback_strip_toggles_fn_and_emits_keys() {
+fn fallback_strip_matches_default_theme_and_emits_keys() {
     let geom = DisplayGeometry::macbook_intel_2170x60();
     let sim = Arc::new(Mutex::new(
         SimulatorBackend::new(SimulatorConfig::default()).unwrap(),
     ));
     let mut strip = FallbackStrip::new(geom.logical_width, geom.logical_height);
-    let initial = strip.render_rgba();
-    assert_eq!(initial.len(), geom.logical_byte_len());
+    let primary = strip.render_rgba();
+    assert_eq!(primary.len(), geom.logical_byte_len());
     assert!(!strip.is_fn_layer());
 
-    // Tap FN button (~9.5% of 2170 = 206px)
     let mut keys = SharedSim(sim.clone());
-    assert!(strip.handle_touch(
-        TouchEvent::from_normalized(0, TouchPhase::Down, 0.10, 0.5, geom, 10),
-        &mut keys,
-        None,
-    ));
-    assert!(strip.handle_touch(
-        TouchEvent::from_normalized(0, TouchPhase::Up, 0.10, 0.5, geom, 20),
-        &mut keys,
-        None,
-    ));
-    assert!(strip.is_fn_layer());
+    let tap = |strip: &mut FallbackStrip, keys: &mut SharedSim, cx: f32| {
+        let nx = cx / geom.logical_width as f32;
+        assert!(strip.handle_touch(
+            TouchEvent::from_normalized(0, TouchPhase::Down, nx, 0.5, geom, 10),
+            keys,
+            None,
+        ));
+        assert!(strip.handle_touch(
+            TouchEvent::from_normalized(0, TouchPhase::Up, nx, 0.5, geom, 20),
+            keys,
+            None,
+        ));
+    };
 
-    // Tap F1 (~17.5% of 2170)
-    assert!(strip.handle_touch(
-        TouchEvent::from_normalized(0, TouchPhase::Down, 0.18, 0.5, geom, 30),
-        &mut keys,
-        None,
-    ));
-    assert!(strip.handle_touch(
-        TouchEvent::from_normalized(0, TouchPhase::Up, 0.18, 0.5, geom, 40),
-        &mut keys,
-        None,
-    ));
-    assert_eq!(
-        sim.lock().unwrap().key_log(),
-        &[LoggedKeyEvent {
-            key: KeyCode::Function(1),
-            action: KeyAction::Tap
-        }]
-    );
+    // Primary layer: Esc + F1..F12
+    tap(&mut strip, &mut keys, 89.0);
+    for k in 0..12 {
+        tap(&mut strip, &mut keys, 255.0 + k as f32 * 166.0);
+    }
+
+    // Fn held layer: Esc + 12 media keys
+    assert!(strip.set_fn_layer(true));
+    assert!(strip.is_fn_layer());
+    let media = strip.render_rgba();
+    assert_eq!(media.len(), geom.logical_byte_len());
+    assert_ne!(primary, media);
+
+    for k in 0..12 {
+        tap(&mut strip, &mut keys, 255.0 + k as f32 * 166.0);
+    }
+
+    let expected: Vec<LoggedKeyEvent> = [
+        KeyCode::Esc,
+        KeyCode::Function(1),
+        KeyCode::Function(2),
+        KeyCode::Function(3),
+        KeyCode::Function(4),
+        KeyCode::Function(5),
+        KeyCode::Function(6),
+        KeyCode::Function(7),
+        KeyCode::Function(8),
+        KeyCode::Function(9),
+        KeyCode::Function(10),
+        KeyCode::Function(11),
+        KeyCode::Function(12),
+        KeyCode::BrightnessDown,
+        KeyCode::BrightnessUp,
+        KeyCode::RawEvdev(248),
+        KeyCode::RawEvdev(217),
+        KeyCode::KbdIllumDown,
+        KeyCode::KbdIllumUp,
+        KeyCode::PreviousTrack,
+        KeyCode::PlayPause,
+        KeyCode::NextTrack,
+        KeyCode::Mute,
+        KeyCode::VolumeDown,
+        KeyCode::VolumeUp,
+    ]
+    .into_iter()
+    .map(|key| LoggedKeyEvent {
+        key,
+        action: KeyAction::Tap,
+    })
+    .collect();
+    assert_eq!(sim.lock().unwrap().key_log(), expected.as_slice());
 }
 
 #[test]
