@@ -189,11 +189,16 @@ fn main() {
     let shutdown = RenderShutdown::new();
     let monitor_shutdown = shutdown.clone();
     let monitor_client = client.clone();
+    let monitor_socket = socket_path.clone();
     let _ = std::thread::Builder::new()
         .name("dfr-ipc-watch".into())
         .spawn(move || {
             while !monitor_shutdown.is_triggered() {
                 if monitor_client.is_disconnected() {
+                    eprintln!(
+                        "pleamar-dfr: lost IPC connection to {}",
+                        monitor_socket.display()
+                    );
                     monitor_shutdown.trigger();
                     break;
                 }

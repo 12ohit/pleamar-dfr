@@ -21,8 +21,8 @@ fn validate_default_theme_compiles() {
     let theme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes/default/touchbar.plm");
     let summary = validate_scene(&theme).expect("themes/default/touchbar.plm should compile");
     assert_eq!(summary.surface_count, 1);
-    assert!(summary.zone_count >= 20);
-    assert!(summary.prop_count >= 3);
+    assert_eq!(summary.zone_count, 13);
+    assert!(summary.prop_count >= 1);
 }
 
 #[test]

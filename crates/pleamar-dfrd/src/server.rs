@@ -224,16 +224,12 @@ impl DaemonEngine {
             if self.config.debug_touch {
                 eprintln!("pleamar-dfrd · fn_held={held}");
             }
-            if let Some(conn) = self.client.as_mut() {
-                if DaemonMessage::FnState(held)
+            if let Some(conn) = self.client.as_mut()
+                && DaemonMessage::FnState(held)
                     .write_to(&mut conn.stream)
                     .is_err()
-                {
-                    self.client = None;
-                    self.fallback.set_fn_layer(held);
-                    self.render_fallback();
-                }
-            } else if self.fallback.set_fn_layer(held) {
+            {
+                self.client = None;
                 self.render_fallback();
             }
         }
