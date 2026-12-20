@@ -1,11 +1,15 @@
 # MacBook Touch Bar hardware rules for pleamar-dfrd (Intel T1, Intel T2, Apple Silicon)
 
+# Switch Intel T2 Touch Bar USB device (05ac:8302) to configuration 2 (HID + appletbdrm)
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="8302", ATTR{bConfigurationValue}=="1", ATTR{bConfigurationValue}="0", ATTR{bConfigurationValue}="2"
+
 # DRM display nodes (appletbdrm on T1/T2, adp on Apple Silicon Asahi)
-SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DRIVERS=="appletbdrm|adp", TAG+="systemd", TAG+="pleamar-dfr"
+# Isolate from seat0 so desktop compositors do not claim the Touch Bar display
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DRIVERS=="appletbdrm|adp", TAG+="systemd", TAG+="pleamar-dfr", TAG-="master-of-seat", ENV{ID_SEAT}="seat-touchbar"
 
 # Touch Bar multitouch input devices (never match trackpads/mice)
-SUBSYSTEM=="input", KERNEL=="event[0-9]*", ATTRS{name}=="*Touch Bar*|*touchbar*|*apple_z2*", TAG+="systemd", TAG+="pleamar-dfr"
-SUBSYSTEM=="input", KERNEL=="event[0-9]*", ATTRS{idVendor}=="05ac", ATTRS{idProduct}=="8600|8302", TAG+="systemd", TAG+="pleamar-dfr"
+SUBSYSTEM=="input", KERNEL=="input[0-9]*|event[0-9]*", ATTRS{name}=="*Touch Bar*|*touchbar*|*apple_z2*", TAG+="systemd", TAG+="pleamar-dfr", ENV{ID_SEAT}="seat-touchbar"
+SUBSYSTEM=="input", KERNEL=="input[0-9]*|event[0-9]*", ATTRS{idVendor}=="05ac", ATTRS{idProduct}=="8600|8302", TAG+="systemd", TAG+="pleamar-dfr", ENV{ID_SEAT}="seat-touchbar"
 
 # Touch Bar OLED backlight sysfs nodes
 SUBSYSTEM=="backlight", KERNEL=="*appletb*|*apple-panel*|*touchbar*", TAG+="systemd", TAG+="pleamar-dfr"
