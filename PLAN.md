@@ -2,7 +2,7 @@
 
 A Rust-based, declarative MacBook Touch Bar customizer for Linux (Intel T1, Intel T2, and Apple Silicon M1/M2) powered by [Pleamar](https://github.com/k4ditano/pleamar) (`.plm` scene language, Luau logic, spring animations, and `wgpu` SDF rendering) via direct DRM/KMS scanout (Option A).
 
-This plan is broken into small, self-contained **Milestones (M0–M7)** designed for incremental, multi-session development. Each milestone ends with a concrete verification gate and a `PROGRESS.md` update so work can pause and resume cleanly at any point.
+This plan is broken into small, self-contained **Milestones (M0–M8)** designed for incremental, multi-session development. Each milestone ends with a concrete verification gate and a `PROGRESS.md` update so work can pause and resume cleanly at any point.
 
 ---
 
@@ -91,3 +91,20 @@ This plan is broken into small, self-contained **Milestones (M0–M7)** designed
 - [x] **M7.1:** Review `LICENSING.md` and select final license (ensuring compatibility with `k4ditano/pleamar` BSD-3-Clause and any embedded icons/assets).
 - [x] **M7.2:** Add `LICENSE` (and `NOTICE` if needed), CI workflow (`.github/workflows/ci.yml` for `cargo fmt`, `clippy`, `test`), and screenshots/demos.
 - [x] **M7.3:** Create GitHub repository and push via `gh`.
+
+### M8 — Self-Healing Boot, Suspend/Resume & T2 Recovery
+**Goal:** Make `pleamar-dfrd` completely self-healing in pure Rust across cold boot, S3/s2idle suspend/resume, and T2 USB/BCE disconnects, eliminating external `touchbar-fix`, `touchbar-init.service`, and `touchbar-resume.sh` scripts.
+- [ ] **M8.1:** **HAL Lifecycle & Disconnect Propagation (`pleamar-dfr-hal`):**
+  - Add `HalError::Disconnected(String)` so `HwError::Disconnected` is preserved across trait boundaries instead of flattened to `HalError::Io`.
+  - Add default-implemented lifecycle methods on `DisplayBackend` (`release_device`, `reacquire`), `TouchInputBackend` (`release_device`, `reopen`), and `BacklightBackend` (`reopen`).
+- [ ] **M8.2:** **Backend Re-acquisition & Pure-Rust T2 Recovery (`pleamar-dfr-hw`):**
+  - Implement `release_device` / `reacquire` / `reopen` in `DrmDisplayBackend`, `EvdevTouchBackend`, and `SysfsBacklightBackend`, allowing dormant initialization if hardware is not ready at boot.
+  - Add pure-Rust T2 USB/driver recovery in `recovery.rs` (`05ac:8302` lookup in `/sys/bus/usb/devices/*`, `bInterfaceClass == "10"` / `appletbdrm` bind check, and `bConfigurationValue` `0 -> 2` cycling) with mock-sysfs unit tests.
+- [ ] **M8.3:** **Wire `RecoverySupervisor` & `PrepareForSleep` into `pleamar-dfrd`:**
+  - Subscribe to `org.freedesktop.login1.Manager.PrepareForSleep(bool)` on system D-Bus via `zbus` (already in `Cargo.lock`), gracefully degrading when D-Bus is absent (e.g. `--simulator`).
+  - Replace fatal startup exits in `pleamar-dfrd` with `RecoverySupervisor` retries; on `PrepareForSleep(true)` release DRM master/`evdev`, and on `PrepareForSleep(false)` or `HalError::Disconnected` run recovery, reopen backends + `KeyboardMonitor`, and re-present the cached or fallback frame.
+  - Add deterministic unit/integration tests in `dfrd_tests.rs` for suspend teardown, disconnect recovery, and frame re-presentation.
+- [ ] **M8.4:** **Systemd Hardening, Docs & Helper Removal:**
+  - Update `systemd/pleamar-dfrd.service` `ReadWritePaths=` for `/sys/bus/usb/devices` and `/sys/bus/usb/drivers/appletbdrm`, and document the self-healing behavior in `docs/hardware-setup.md`.
+  - Verify cold boot + `systemctl suspend` resume on hardware, then retire `touchbar-init.service`, `/usr/local/bin/touchbar-fix`, and `/usr/lib/systemd/system-sleep/touchbar-resume.sh`.
+- **Gate:** `cargo test --workspace` passes including mock-sysfs and disconnect/resume tests; cold boot and suspend/resume recover the Touch Bar cleanly without external shell hooks.
