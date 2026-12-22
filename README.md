@@ -6,7 +6,8 @@ Most Touch Bar tools limit you to a static row of predefined keys. Because `plea
 
 > **Status:** Milestones `M0`–`M8` complete, licensed under **GPL-3.0-or-later**. Hardware testing on Apple Silicon M1/M2, Intel T2, and Intel T1 machines is tracked in [PROGRESS.md](PROGRESS.md).
 
-![Default Touch Bar Layout (Esc + F1–F12)](docs/assets/default-preview.png)
+![Default Touch Bar Main Layer (Esc + Media Controls)](docs/assets/default-media-preview.png)
+![Default Touch Bar Function Layer (Fn held: Esc + F1–F12)](docs/assets/default-preview.png)
 
 ## Limitless Touch Bar Customization
 
