@@ -30,6 +30,7 @@ sudo install -Dm644 systemd/pleamar-dfrd.service /usr/lib/systemd/system/pleamar
 sudo install -Dm644 systemd/pleamar-dfr.service /usr/lib/systemd/user/pleamar-dfr.service
 sudo install -Dm644 themes/default/touchbar.plm /usr/share/pleamar-dfr/themes/default/touchbar.plm
 sudo install -Dm644 themes/default/touchbar.luau /usr/share/pleamar-dfr/themes/default/touchbar.luau
+sudo install -Dm644 skill/SKILL.md /usr/share/pleamar-dfr/skill/SKILL.md
 ```
 
 Enable the services:
@@ -53,6 +54,16 @@ cargo run -p pleamar-dfrd -- --simulator --snapshot /tmp/touchbar-sim.png
 cargo run -p pleamar-dfr -- --check themes/default/touchbar.plm
 ```
 
+### AI Agent Skill & Bundled Docs
+
+Install the bundled Touch Bar skill (`skill/SKILL.md`) for detected AI coding agents (Claude Code, Codex, OpenCode, Antigravity), or read bundled docs offline:
+
+```bash
+pleamar-dfr --install-skill
+pleamar-dfr --grammar
+pleamar-dfr --docs
+```
+
 ## Building & Testing
 
 ```bash
@@ -65,6 +76,7 @@ cargo test --workspace
 
 - [docs/hardware-setup.md](docs/hardware-setup.md) — Hardware setup & troubleshooting (Asahi M1/M2, `t2linux`, Intel T1 `sunplex07/appletbdrm` / `ibridge-switcher`, OLED burn-in flags)
 - [docs/authoring-plm.md](docs/authoring-plm.md) — `.plm` Touch Bar authoring guide (dimensions, OLED tokens, gestures, `dfr_action`, Luau API)
+- [skill/SKILL.md](skill/SKILL.md) — AI coding agent skill for Touch Bar customization (installed via `pleamar-dfr --install-skill`)
 - [PLAN.md](PLAN.md) — Milestone plan (`M0`–`M7`)
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Technical architecture and Pleamar integration design
 - [PROGRESS.md](PROGRESS.md) — Current implementation status and session log

@@ -47,6 +47,7 @@ package() {
 
   install -Dm644 themes/default/touchbar.plm "${pkgdir}/usr/share/pleamar-dfr/themes/default/touchbar.plm"
   install -Dm644 themes/default/touchbar.luau "${pkgdir}/usr/share/pleamar-dfr/themes/default/touchbar.luau"
+  install -Dm644 skill/SKILL.md "${pkgdir}/usr/share/pleamar-dfr/skill/SKILL.md"
 
   install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
   install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"

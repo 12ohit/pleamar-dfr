@@ -57,6 +57,19 @@ pub fn validate_scene(path: &Path) -> Result<SceneSummary> {
     })
 }
 
+/// Prints the exact `.plm` vocabulary accepted by the embedded Pleamar compiler and exits.
+pub fn print_grammar() -> ! {
+    pleamar::run_with(vec!["--grammar".to_owned()]);
+    std::process::exit(0);
+}
+
+/// Prints an upstream Pleamar documentation topic (`reference`, `guide`, `recipes`,
+/// `logic`, `measuring`, `limitations`) from the embedded Pleamar crate and exits.
+pub fn print_upstream_docs(topic: &str) -> ! {
+    pleamar::run_with(vec!["--docs".to_owned(), topic.to_owned()]);
+    std::process::exit(0);
+}
+
 /// Runs a `.plm` scene headless via Pleamar's `wgpu` renderer, presenting rotated/packed
 /// frames into `display` and forwarding touch events and watched `dfr_*` key actions.
 ///

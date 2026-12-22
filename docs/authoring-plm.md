@@ -120,3 +120,9 @@ Validate edits anytime without restarting the daemon:
 ```bash
 pleamar-dfr --check ~/.config/pleamar-dfr/touchbar.plm
 ```
+
+You can also install the Touch Bar skill for your AI coding agents or read this guide offline via:
+```bash
+pleamar-dfr --install-skill
+pleamar-dfr --docs authoring
+```

@@ -41,6 +41,7 @@
             install -Dm644 systemd/pleamar-dfr.service $out/lib/systemd/user/pleamar-dfr.service
             install -Dm644 themes/default/touchbar.plm $out/share/pleamar-dfr/themes/default/touchbar.plm
             install -Dm644 themes/default/touchbar.luau $out/share/pleamar-dfr/themes/default/touchbar.luau
+            install -Dm644 skill/SKILL.md $out/share/pleamar-dfr/skill/SKILL.md
           '';
 
           meta = with pkgs.lib; {

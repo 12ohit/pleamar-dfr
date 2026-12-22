@@ -5,7 +5,7 @@ pub mod host;
 
 pub use host::{
     ActionEvent, DfrPlatform, OffscreenFrames, SceneSummary, parse_action_value, parse_watch_line,
-    rotate_dirty_rect, run_scene, validate_scene,
+    print_grammar, print_upstream_docs, rotate_dirty_rect, run_scene, validate_scene,
 };
 
 use pleamar_dfr_hal::HalError;

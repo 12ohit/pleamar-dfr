@@ -4,9 +4,11 @@
 //! `~/.config/pleamar-dfr/touchbar.plm` (and adjacent `.luau`), renders via
 //! `pleamar-dfr-render`, and streams frames/events over IPC to `pleamar-dfrd`.
 
+mod skill;
+
 use pleamar_dfr_hal::{DisplayBackend, KeyEmitter, TouchInputBackend};
 use pleamar_dfr_ipc::{IpcClient, IpcDisplay, IpcKeys, IpcTouch, resolve_socket_path};
-use pleamar_dfr_render::{RenderConfig, RenderShutdown, run_scene, validate_scene};
+use pleamar_dfr_render::{RenderConfig, RenderShutdown, print_grammar, run_scene, validate_scene};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,6 +25,9 @@ fn print_help() {
          \t--scene PATH         Path to .plm scene (default: ~/.config/pleamar-dfr/touchbar.plm)\n\
          \t--socket PATH        Path to pleamar-dfrd Unix socket\n\
          \t--check PATH         Validate a .plm scene and exit\n\
+         \t--grammar            Print the .plm language vocabulary and exit\n\
+         \t--docs [TOPIC]       Print bundled Touch Bar and .plm documentation\n\
+         \t--install-skill      Install the pleamar-dfr skill for AI coding agents\n\
          \t--fps N              Render cadence in Hz (default: 60)\n\
          \t--seconds SECS       Exit after SECS seconds\n\
          \t--reduced-motion     Settle springs immediately\n\
@@ -75,7 +80,7 @@ fn main() {
     let mut reduced_motion = false;
     let mut no_permissions = false;
 
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--scene" => {
@@ -127,6 +132,16 @@ fn main() {
             }
             "--reduced-motion" => reduced_motion = true,
             "--no-permissions" => no_permissions = true,
+            "--install-skill" => std::process::exit(skill::install(true)),
+            "--grammar" => print_grammar(),
+            "--docs" => {
+                let topic = if args.peek().is_some_and(|s| !s.starts_with('-')) {
+                    args.next().unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                std::process::exit(skill::docs(&topic));
+            }
             "-h" | "--help" => {
                 print_help();
                 return;
@@ -153,6 +168,8 @@ fn main() {
         );
         std::process::exit(1);
     }
+
+    skill::refresh_quietly();
 
     let socket_path = resolve_socket_path(socket_override.as_deref());
     let mut client = None;

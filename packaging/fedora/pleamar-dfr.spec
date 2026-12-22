@@ -40,6 +40,7 @@ install -Dm644 systemd/pleamar-dfr.service %{buildroot}%{_userunitdir}/pleamar-d
 
 install -Dm644 themes/default/touchbar.plm %{buildroot}%{_datadir}/pleamar-dfr/themes/default/touchbar.plm
 install -Dm644 themes/default/touchbar.luau %{buildroot}%{_datadir}/pleamar-dfr/themes/default/touchbar.luau
+install -Dm644 skill/SKILL.md %{buildroot}%{_datadir}/pleamar-dfr/skill/SKILL.md
 
 %post
 %systemd_post pleamar-dfrd.service
@@ -60,6 +61,7 @@ install -Dm644 themes/default/touchbar.luau %{buildroot}%{_datadir}/pleamar-dfr/
 %{_userunitdir}/pleamar-dfr.service
 %{_datadir}/pleamar-dfr/themes/default/touchbar.plm
 %{_datadir}/pleamar-dfr/themes/default/touchbar.luau
+%{_datadir}/pleamar-dfr/skill/SKILL.md
 
 %changelog
 * Fri Dec 18 2026 pleamar-dfr contributors - 0.1.0-1

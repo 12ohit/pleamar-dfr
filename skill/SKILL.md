@@ -1,0 +1,198 @@
+---
+name: pleamar-dfr
+description: Customize, validate, and debug MacBook Touch Bar layouts on Linux with pleamar-dfr — authoring ~/.config/pleamar-dfr/touchbar.plm and touchbar.luau using Pleamar's .plm scene language and Luau logic, dfr_action key emission, fn_held layer switching, OLED/touch-first design, pleamar-dfrd --simulator previews, and troubleshooting the Touch Bar daemons.
+---
+<!-- pleamar-dfr skill {VERSION}. Written by `pleamar-dfr --install-skill` and rewritten when pleamar-dfr updates: put your own notes in another skill. -->
+
+# Writing MacBook Touch Bar scenes with pleamar-dfr
+
+`pleamar-dfr` is a MacBook Touch Bar customizer in Rust that embeds the **Pleamar** declarative runtime (`.plm` scene language, Luau logic, spring physics, and `wgpu` SDF rendering) and drives the Touch Bar panel via `pleamar-dfrd` (DRM/KMS + `evdev` + `/dev/uinput`).
+
+- A `.plm` file is the **scene**: what is drawn and how it animates. Everything declared there is run by the renderer (springs, rules, hit zones, gestures), so touch feedback stays smooth even if logic stalls.
+- An optional adjacent `.luau` file is the **logic**: it subscribes to system services, handles events, and updates `fact` / `text` / `model` values — it never draws or animates properties directly.
+- **It is not QML.** Do not carry over QtQuick names, properties, or idioms (no `Rectangle`, no `anchors.fill`, no `Behavior`, no JavaScript).
+- **It is not a Wayland desktop shell.** Do not put Touch Bar scenes in `~/.config/pleamar/shells/` or use `layer-shell` anchors.
+
+## The rule that matters
+
+**Never guess a `.plm` keyword or property. Check it.**
+
+`pleamar-dfr` bundles the full `.plm` compiler vocabulary and language reference inside its own binary (you do **not** need a separate `pleamar` CLI installed):
+
+```sh
+pleamar-dfr --grammar                                   # every word & property accepted by the .plm compiler
+pleamar-dfr --check ~/.config/pleamar-dfr/touchbar.plm  # validates scene + prints counts
+pleamar-dfr --docs reference                            # full .plm language, elements, rules, expressions, services
+pleamar-dfr --docs logic                                # .luau logic API and sandbox rules
+pleamar-dfr --docs recipes                              # working .plm + .luau examples
+pleamar-dfr --docs authoring                            # Touch Bar dimensions, OLED tokens, dfr_action, services
+pleamar-dfr --docs hardware                             # hardware setup, recovery, OLED power options, simulator
+```
+
+After every edit to a `.plm` scene, run `pleamar-dfr --check <path>`.
+
+## Where user files live
+
+`pleamar-dfr` resolves the active scene in this order:
+1. `--scene PATH`
+2. `$PLEAMAR_DFR_SCENE`
+3. `$XDG_CONFIG_HOME/pleamar-dfr/touchbar.plm` (default `~/.config/pleamar-dfr/touchbar.plm`, with optional adjacent `touchbar.luau`)
+4. `/usr/share/pleamar-dfr/themes/default/touchbar.plm`
+
+Saving `~/.config/pleamar-dfr/touchbar.plm` or `touchbar.luau` hot-reloads the running user daemon automatically.
+
+## Canvas dimensions & orientation
+
+Author scenes **horizontally**. `pleamar-dfr-render` renders offscreen with `wgpu`, automatically rotates frames (`270°` on portrait hardware panels), and un-rotates touch coordinates:
+
+| Hardware | Logical `surface` size | Physical panel mode |
+| :--- | :--- | :--- |
+| Intel MacBook Pro (T1 / T2) | `2170, 60` | `60 x 2170` (`XRGB8888`) |
+| Apple Silicon (M1 / M2 Asahi) | `2008, 64` | `64 x 2008` (`XRGB8888`) |
+
+## The shape of a Touch Bar scene
+
+```plm
+language 0.1
+
+scene TouchBar {
+    surface { size: 2170, 60 }
+    permissions { services: "audio", "audio.*", "clock" }
+
+    // Palette constants (names for expressions/colours)
+    let bg = #000000
+    let key_fill = #222224
+    let key_pressed = #4c4c52
+    let key_border = #3a3a3e
+    let ink = #f5f5f7
+
+    // Facts & texts shared with touchbar.luau (or updated by pleamar-dfr)
+    fact fn_held = false
+    fact muted = false
+    text clock_label = "00:00"
+    text dfr_action = ""
+
+    // Spring property (`~calm`, `~150ms`, etc.) and outbound event (`->` notifies Luau)
+    prop esc_pulse = 0 ~calm
+    event fn_tap ->
+
+    // True OLED black canvas
+    box { from: 0, 0; size: 2170, 60; color: bg }
+
+    // Keycap body + label + touch hit zone
+    body {
+        color: mix(key_fill, key_pressed, max(esc.pressed, esc_pulse))
+        border: 1, key_border
+        box { at: 89, 30; size: 154 - 4 * esc.pressed, 44 - 2 * esc.pressed; corner: 10 }
+    }
+    text "esc" { at: 89, 30; anchor: center; size: 16; weight: 600; color: ink }
+    zone box esc { at: 89, 30; size: 162, 64; corner: 0; label: "Escape"; role: button }
+    on press esc { esc_pulse: 1 }
+    on release esc { esc_pulse: 0 }
+
+    // Reactive text interpolation and conditional colour
+    text "{clock_label}" { at: 2050, 30; anchor: center; size: 15; color: if(muted, #f59e0b, ink) }
+
+    // Repetition (exclusive upper bound: 0 through 11)
+    repeat k in 0..12 {
+        zone box fn_key.$k { at: 255 + k * 166, 30; size: 162, 64; label: "Function key"; role: button }
+        on press fn_key.$k { emit fn_tap(k + 1) }
+    }
+}
+```
+
+## Core `.plm` rules & common pitfalls
+
+- **Ranges are exclusive at the end:** `repeat i in 0..12` yields `0` through `11`. A `model rows max 16 { … }` holds indices `0..15` in `.plm` (filled `1..16` from Luau).
+- **`let` is an expression alias, not a mutable variable.**
+- **`prop` is a spring, not a variable:** declare `prop x = 0 ~calm` and drive it with `follow x = ...` or `on press ... { x: 1 }` — never overwrite a spring every frame from Luau.
+- **Properties belong to specific elements:** `corner` belongs to `box`, `radius` to `ellipse`, `width`/`lines` to `text`. Check `pleamar-dfr --grammar` or `--check` when unsure.
+- **Inside `row` / `column`, children must declare a size:** wrap loose shapes in `group { size: w, h; … }`.
+- **Colours work with `if()`, `mix()`, `pick()`, and `rgb(r, g, b)`:** e.g. `mix(key_fill, key_pressed, btn.pressed)` or `#rrggbbaa`.
+- **Zones catch touch input:** a named shape becomes interactive when declared with `zone`, named in a rule (`on press ...`), or given `active:`.
+- **Presses go to the zone declared LAST:** declare any wider background/container zones *before* the buttons inside them, or the container swallows every tap.
+- **Hidden groups disable child zones automatically:** `show: false` or `opacity: 0` on a `group` or layout disables all zones inside it.
+- **Two rules in the same frame:** the rule declared **last** wins, and `while` conditions read the state from the frame *before* rules run.
+
+## OLED & touch-only design rules
+
+- **True OLED black background:** Keep the canvas `#000000` (`bg`) and avoid large bright static fills or borders to prevent burn-in. (`pleamar-dfrd` also runs orbital `±2×1 px` pixel shift every 60s and idles to dim at 45s / blank at 60s.)
+- **Monochrome `tiny-dfr` keycap palette:**
+  - `bg = #000000`, `key_fill = #222224`, `key_active = #36363a`, `key_pressed = #4c4c52`, `key_border = #3a3a3e`, `ink = #f5f5f7`, `muted = #a1a1a6`
+- **No hover on touchscreens:** Never gate essential UI or visual affordances on `.hovered`. Use `.pressed` and `~calm` springs for tactile tap feedback.
+- **Generous touch hit zones:** Visual keycaps are typically `44 px` tall (`y = 30`), while `zone box` hit targets should span the full strip height (`size: w, 64`) so edge taps never miss.
+- **Label every zone:** Give every interactive `zone` a clear `label:` and `role:` (e.g. `role: button`).
+
+## Luau logic (`touchbar.luau`)
+
+Place `touchbar.luau` next to `touchbar.plm`. It runs sandboxed on its own thread (handlers are cut off if they block for >2 seconds) and can only read/write declared scene items:
+
+```lua
+fact.muted = true                                   -- set a declared fact
+text.clock_label = "12:34"                          -- set a declared live text
+model.rows = { { label = "a" } }                    -- replace a model atomically
+emit("chosen", 3)                                   -- fire a declared event
+on("press:esc", function() end)                     -- listen to zone presses or events
+on("fn_tap", function(n) end)                       -- event payload from .plm
+after(200, fn)   every(1000, fn)                    -- one-shot / repeating timers
+sys.watch("audio", function(a) end)                 -- subscribe to a permitted service
+sys.call("audio.step", 0.05)                        -- command a permitted service
+```
+
+Available service permissions (`permissions { services: ... }`):
+`"audio"`, `"audio.*"`, `"media"`, `"media.*"`, `"brightness"`, `"brightness.*"`, `"battery"`, `"clock"`, `"network"`, `"bluetooth"`, `"window"`.
+Command examples: `audio.volume`, `audio.step`, `audio.mute`, `media.play_pause`, `media.previous`, `media.next`, `media.seek`, `brightness.level`. (See `pleamar-dfr --docs logic` for the full Luau API.)
+
+## `pleamar-dfr` bridges (`.plm` ↔ Luau ↔ `/dev/uinput`)
+
+### 1. Hardware `Fn` key (`fact fn_held`)
+Declare `fact fn_held = false` in `.plm`. `pleamar-dfrd` forwards physical `KEY_FN` press/release events over IPC and `pleamar-dfr` updates `fn_held` live:
+
+```plm
+fact fn_held = false
+group { size: 2170, 60; show: not fn_held /* Control Strip */ }
+group { size: 2170, 60; show: fn_held     /* F1–F12 row */ }
+```
+
+### 2. Virtual keyboard emission (`text dfr_action` / `fact dfr_key_*`)
+`pleamar-dfr-render` watches changes prefixed with `dfr_` and injects keys via `pleamar-dfrd`'s `/dev/uinput` device:
+
+- **Recommended (from Luau via `text dfr_action = ""`):** write monotonic `<seq>:<action>:<keyspec>` values (`tap`, `press`, or `release`) so repeated taps always emit a fresh change:
+
+```lua
+local seq = 0
+local function emit_key(spec)
+    seq = seq + 1
+    text.dfr_action = tostring(seq) .. ":tap:" .. spec
+end
+
+on("press:esc", function() emit_key("esc") end)
+on("press:new_tab", function() emit_key("ctrl+t") end)
+```
+
+- **Pure-`.plm` alternative:** declare `fact dfr_key_<name> = 0` and increment it in `on press` (any positive number or `true` triggers a tap).
+- **Supported key names:** `esc`, `f1`–`f24`, `bright_down`/`brightness_down`, `bright_up`/`brightness_up`, `kbd_illum_down`/`illum_down`, `kbd_illum_up`/`illum_up`, `mic_mute`, `search`, `prev`, `play_pause`, `next`, `mute`, `vol_down`/`volume_down`, `vol_up`/`volume_up`, `tab`, `enter`, `space`, `left`/`right`/`up`/`down`, letters (`b`, `c`, `f`, `l`, `n`, `p`, `r`, `s`, `t`, `w`), numeric `evdev` codes, and `tap` shortcuts with `ctrl+`, `shift+`, `alt+`, `super+`.
+
+## Validating & previewing without Touch Bar hardware
+
+Run `--check` first, then render a PNG snapshot with `pleamar-dfrd --simulator`:
+
+```sh
+pleamar-dfr --check ~/.config/pleamar-dfr/touchbar.plm
+
+# Terminal 1: start simulated hardware daemon and save a frame snapshot
+pleamar-dfrd --simulator --socket /tmp/dfrd.sock --snapshot /tmp/touchbar.png
+
+# Terminal 2: run the scene briefly against the simulator socket
+pleamar-dfr --socket /tmp/dfrd.sock --scene ~/.config/pleamar-dfr/touchbar.plm --seconds 2
+```
+
+Inspect `/tmp/touchbar.png` after rendering to verify text alignment, clipping, and spacing.
+
+## Runtime architecture & troubleshooting
+
+- **Privileged hardware bridge (`pleamar-dfrd.service`, system):** owns DRM master (`appletbdrm`/`adp`), `evdev` multitouch + `KEY_FN` monitor, `/sys/class/backlight`, `/dev/uinput`, OLED pixel shift/dim/blank, `PrepareForSleep` recovery, and the TTY/greeter fallback strip. Socket: `/run/pleamar-dfr/dfrd.sock`.
+- **User-session daemon (`pleamar-dfr.service`, user):** compiles/hot-reloads `~/.config/pleamar-dfr/touchbar.plm`, runs Luau + desktop integrations, renders offscreen with `wgpu`, and streams frames over IPC.
+- **Logs & conflicts:**
+  - `journalctl -u pleamar-dfrd -b` and `journalctl --user -u pleamar-dfr -b`
+  - Ensure `tiny-dfr` is disabled (`sudo systemctl disable --now tiny-dfr`) so it does not hold DRM master or grab the touch `evdev` node.
