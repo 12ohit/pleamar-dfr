@@ -37,31 +37,48 @@ See [docs/authoring-plm.md](docs/authoring-plm.md) or run `pleamar-dfr --docs` t
 
 ## Quickstart & Installation
 
+### Native Packages (No Rust Required)
+
+Prebuilt packages for `x86_64` (Intel T1/T2) and `aarch64` (Apple Silicon Asahi) are published on [GitHub Releases](https://github.com/12ohit/pleamar-dfr/releases):
+
+- **Debian / Ubuntu (`.deb`):**
+  ```bash
+  sudo apt install ./pleamar-dfr_*.deb
+  systemctl --user enable --now pleamar-dfr.service
+  ```
+- **Fedora / Asahi Remix (`.rpm`):**
+  ```bash
+  sudo dnf install ./pleamar-dfr-*.rpm
+  systemctl --user enable --now pleamar-dfr.service
+  ```
+- **Arch Linux:** [packaging/arch-bin/PKGBUILD](packaging/arch-bin/PKGBUILD) (`pleamar-dfr-bin`, prebuilt tarball) or [packaging/arch/PKGBUILD](packaging/arch/PKGBUILD) (`pleamar-dfr-git`, builds from source)
+- **Nix Flake:** [flake.nix](flake.nix) (`nix build` / `nix develop`)
+
+### Universal Binary Tarball (Any Linux Distro, No Rust Required)
+
+Download `pleamar-dfr-v<version>-<arch>-linux.tar.gz` from [GitHub Releases](https://github.com/12ohit/pleamar-dfr/releases), extract it, and run the bundled pure-Rust installer (`pleamar-dfr-setup`):
+
+```bash
+tar -xzf pleamar-dfr-v0.1.0-x86_64-linux.tar.gz
+cd pleamar-dfr-v0.1.0-x86_64-linux
+./pleamar-dfr-setup check            # verify runtime libraries (libpam, libxkbcommon, Vulkan)
+sudo ./pleamar-dfr-setup install     # install binaries, udev rules, systemd units & default theme
+```
+
+Pass `--disable-tiny-dfr` to automatically stop/disable `tiny-dfr.service`, or run `sudo pleamar-dfr-setup uninstall` later to remove all installed system files cleanly.
+
 ### Build & Install from Source (Cargo)
 
 ```bash
 cargo build --release --workspace
-sudo install -Dm755 target/release/pleamar-dfrd /usr/bin/pleamar-dfrd
-sudo install -Dm755 target/release/pleamar-dfr /usr/bin/pleamar-dfr
-sudo install -Dm644 systemd/99-pleamar-dfr.rules /usr/lib/udev/rules.d/99-pleamar-dfr.rules
-sudo install -Dm644 systemd/pleamar-dfrd.service /usr/lib/systemd/system/pleamar-dfrd.service
-sudo install -Dm644 systemd/pleamar-dfr.service /usr/lib/systemd/user/pleamar-dfr.service
-sudo install -Dm644 themes/default/touchbar.plm /usr/share/pleamar-dfr/themes/default/touchbar.plm
-sudo install -Dm644 themes/default/touchbar.luau /usr/share/pleamar-dfr/themes/default/touchbar.luau
+sudo ./target/release/pleamar-dfr-setup install --bin-dir target/release
 ```
 
-Enable the services:
+### Packaging Manifests
 
-```bash
-sudo udevadm control --reload-rules && sudo udevadm trigger
-sudo systemctl enable --now pleamar-dfrd.service
-systemctl --user enable --now pleamar-dfr.service
-```
-
-### Packaging
-
-- **Arch Linux:** [packaging/arch/PKGBUILD](packaging/arch/PKGBUILD)
-- **Fedora / RPM:** [packaging/fedora/pleamar-dfr.spec](packaging/fedora/pleamar-dfr.spec)
+- **Debian / Ubuntu:** `cargo deb` metadata in [crates/pleamar-dfr/Cargo.toml](crates/pleamar-dfr/Cargo.toml) + [packaging/debian/](packaging/debian/)
+- **Fedora / RPM:** [packaging/fedora/pleamar-dfr.spec](packaging/fedora/pleamar-dfr.spec) + `cargo generate-rpm` metadata in [crates/pleamar-dfr/Cargo.toml](crates/pleamar-dfr/Cargo.toml)
+- **Arch Linux:** [packaging/arch-bin/PKGBUILD](packaging/arch-bin/PKGBUILD) (`-bin`) & [packaging/arch/PKGBUILD](packaging/arch/PKGBUILD) (`-git`)
 - **Nix Flake:** [flake.nix](flake.nix) (`nix build` / `nix develop`)
 
 ### Desktop Simulator Preview (No Touch Bar Hardware Required)

@@ -1,0 +1,40 @@
+# Maintainer: pleamar-dfr contributors
+pkgname=pleamar-dfr-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Declarative MacBook Touch Bar customizer for Linux powered by Pleamar (prebuilt binary)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/12ohit/pleamar-dfr"
+license=('GPL-3.0-or-later')
+depends=('fontconfig' 'libxkbcommon' 'pam' 'vulkan-icd-loader' 'wayland')
+optdepends=(
+  'wireplumber: PipeWire audio volume and mute controls (wpctl)'
+  'brightnessctl: primary display brightness control'
+)
+provides=('pleamar-dfr' 'pleamar-dfrd')
+conflicts=('pleamar-dfr' 'pleamar-dfr-git')
+install=pleamar-dfr-bin.install
+source_x86_64=("${url}/releases/download/v${pkgver}/pleamar-dfr-v${pkgver}-x86_64-linux.tar.gz")
+source_aarch64=("${url}/releases/download/v${pkgver}/pleamar-dfr-v${pkgver}-aarch64-linux.tar.gz")
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  cd "${srcdir}/pleamar-dfr-v${pkgver}-${CARCH}-linux"
+
+  install -Dm755 bin/pleamar-dfrd "${pkgdir}/usr/bin/pleamar-dfrd"
+  install -Dm755 bin/pleamar-dfr "${pkgdir}/usr/bin/pleamar-dfr"
+
+  install -Dm644 systemd/99-pleamar-dfr.rules "${pkgdir}/usr/lib/udev/rules.d/99-pleamar-dfr.rules"
+  install -Dm644 systemd/pleamar-dfrd.service "${pkgdir}/usr/lib/systemd/system/pleamar-dfrd.service"
+  install -Dm644 systemd/pleamar-dfr.service "${pkgdir}/usr/lib/systemd/user/pleamar-dfr.service"
+
+  install -Dm644 themes/default/touchbar.plm "${pkgdir}/usr/share/pleamar-dfr/themes/default/touchbar.plm"
+  install -Dm644 themes/default/touchbar.luau "${pkgdir}/usr/share/pleamar-dfr/themes/default/touchbar.luau"
+
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  install -Dm644 docs/hardware-setup.md "${pkgdir}/usr/share/doc/${pkgname}/hardware-setup.md"
+  install -Dm644 docs/authoring-plm.md "${pkgdir}/usr/share/doc/${pkgname}/authoring-plm.md"
+}

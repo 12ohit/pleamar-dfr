@@ -1,0 +1,25 @@
+post_install() {
+  udevadm control --reload-rules >/dev/null 2>&1 || true
+  udevadm trigger >/dev/null 2>&1 || true
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  echo "==> Enable Touch Bar services with:"
+  echo "    sudo systemctl enable --now pleamar-dfrd.service"
+  echo "    systemctl --user enable --now pleamar-dfr.service"
+}
+
+post_upgrade() {
+  udevadm control --reload-rules >/dev/null 2>&1 || true
+  udevadm trigger >/dev/null 2>&1 || true
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl try-restart pleamar-dfrd.service >/dev/null 2>&1 || true
+}
+
+pre_remove() {
+  systemctl disable --now pleamar-dfrd.service >/dev/null 2>&1 || true
+}
+
+post_remove() {
+  udevadm control --reload-rules >/dev/null 2>&1 || true
+  udevadm trigger >/dev/null 2>&1 || true
+  systemctl daemon-reload >/dev/null 2>&1 || true
+}

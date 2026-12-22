@@ -2287,6 +2287,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pleamar-dfr-setup"
+version = "0.1.0"
+
+[[package]]
 name = "pleamar-dfrd"
 version = "0.1.0"
 dependencies = [

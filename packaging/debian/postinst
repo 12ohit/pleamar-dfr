@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    configure)
+        if command -v udevadm >/dev/null 2>&1; then
+            udevadm control --reload-rules >/dev/null 2>&1 || true
+            udevadm trigger >/dev/null 2>&1 || true
+        fi
+        if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+            systemctl enable --now pleamar-dfrd.service >/dev/null 2>&1 || true
+            systemctl --global enable pleamar-dfr.service >/dev/null 2>&1 || true
+        fi
+        ;;
+esac
+
+exit 0

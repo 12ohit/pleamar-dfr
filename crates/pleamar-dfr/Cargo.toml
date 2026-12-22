@@ -10,3 +10,83 @@ description = "User-session Pleamar Touch Bar daemon and desktop integrations"
 pleamar-dfr-hal = { workspace = true }
 pleamar-dfr-ipc = { workspace = true }
 pleamar-dfr-render = { workspace = true }
+
+[package.metadata.deb]
+name = "pleamar-dfr"
+maintainer = "pleamar-dfr contributors <https://github.com/12ohit/pleamar-dfr>"
+section = "utils"
+priority = "optional"
+license-file = ["../../LICENSE", "0"]
+extended-description = """\
+pleamar-dfr is a privilege-separated MacBook Touch Bar daemon for Linux \
+(Intel T1, Intel T2, and Apple Silicon Asahi) powered by Pleamar (.plm, \
+Luau, spring physics, and wgpu SDF rendering) over direct DRM/KMS scanout."""
+depends = "$auto, libfontconfig1, libwayland-client0, libvulkan1"
+recommends = "wireplumber, brightnessctl"
+maintainer-scripts = "../../packaging/debian"
+assets = [
+    ["target/release/pleamar-dfr", "usr/bin/", "755"],
+    ["target/release/pleamar-dfrd", "usr/bin/", "755"],
+    ["../../systemd/99-pleamar-dfr.rules", "usr/lib/udev/rules.d/", "644"],
+    ["../../systemd/pleamar-dfrd.service", "usr/lib/systemd/system/", "644"],
+    ["../../systemd/pleamar-dfr.service", "usr/lib/systemd/user/", "644"],
+    ["../../themes/default/touchbar.plm", "usr/share/pleamar-dfr/themes/default/", "644"],
+    ["../../themes/default/touchbar.luau", "usr/share/pleamar-dfr/themes/default/", "644"],
+    ["../../NOTICE", "usr/share/doc/pleamar-dfr/", "644"],
+    ["../../README.md", "usr/share/doc/pleamar-dfr/", "644"],
+    ["../../docs/hardware-setup.md", "usr/share/doc/pleamar-dfr/", "644"],
+    ["../../docs/authoring-plm.md", "usr/share/doc/pleamar-dfr/", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "pleamar-dfr"
+license = "GPL-3.0-or-later"
+summary = "Declarative MacBook Touch Bar customizer for Linux powered by Pleamar"
+auto-req = "no"
+assets = [
+    { source = "target/release/pleamar-dfr", dest = "/usr/bin/pleamar-dfr", mode = "0755" },
+    { source = "target/release/pleamar-dfrd", dest = "/usr/bin/pleamar-dfrd", mode = "0755" },
+    { source = "systemd/99-pleamar-dfr.rules", dest = "/usr/lib/udev/rules.d/99-pleamar-dfr.rules", mode = "0644" },
+    { source = "systemd/pleamar-dfrd.service", dest = "/usr/lib/systemd/system/pleamar-dfrd.service", mode = "0644" },
+    { source = "systemd/pleamar-dfr.service", dest = "/usr/lib/systemd/user/pleamar-dfr.service", mode = "0644" },
+    { source = "themes/default/touchbar.plm", dest = "/usr/share/pleamar-dfr/themes/default/touchbar.plm", mode = "0644" },
+    { source = "themes/default/touchbar.luau", dest = "/usr/share/pleamar-dfr/themes/default/touchbar.luau", mode = "0644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/pleamar-dfr/LICENSE", mode = "0644" },
+    { source = "NOTICE", dest = "/usr/share/licenses/pleamar-dfr/NOTICE", mode = "0644" },
+    { source = "README.md", dest = "/usr/share/doc/pleamar-dfr/README.md", mode = "0644", doc = true },
+    { source = "docs/hardware-setup.md", dest = "/usr/share/doc/pleamar-dfr/hardware-setup.md", mode = "0644", doc = true },
+    { source = "docs/authoring-plm.md", dest = "/usr/share/doc/pleamar-dfr/authoring-plm.md", mode = "0644", doc = true },
+]
+post_install_script = """
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules >/dev/null 2>&1 || true
+    udevadm trigger >/dev/null 2>&1 || true
+fi
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    if [ "$1" -eq 1 ]; then
+        systemctl enable --now pleamar-dfrd.service >/dev/null 2>&1 || true
+        systemctl --global enable pleamar-dfr.service >/dev/null 2>&1 || true
+    else
+        systemctl try-restart pleamar-dfrd.service >/dev/null 2>&1 || true
+    fi
+fi
+"""
+pre_uninstall_script = """
+if [ "$1" -eq 0 ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl --global disable pleamar-dfr.service >/dev/null 2>&1 || true
+    systemctl disable --now pleamar-dfrd.service >/dev/null 2>&1 || true
+fi
+"""
+
+[package.metadata.generate-rpm.requires]
+pam-libs = "*"
+libxkbcommon = "*"
+"libstdc++" = "*"
+fontconfig = "*"
+wayland-libs = "*"
+vulkan-loader = "*"
+
+[package.metadata.generate-rpm.recommends]
+wireplumber = "*"
+brightnessctl = "*"

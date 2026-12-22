@@ -1,0 +1,133 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build Release (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-linux
+          - os: ubuntu-22.04-arm
+            target: aarch64-linux
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libpam0g-dev \
+            libvulkan-dev \
+            mesa-vulkan-drivers
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install packaging tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb,cargo-generate-rpm
+
+      - name: Determine release version
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+            echo "version=${ver}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build release binaries
+        run: cargo build --release --locked --bin pleamar-dfrd --bin pleamar-dfr --bin pleamar-dfr-setup
+
+      - name: Assemble universal binary tarball
+        run: |
+          ver="${{ steps.meta.outputs.version }}"
+          pkg_dir="pleamar-dfr-v${ver}-${{ matrix.target }}"
+          mkdir -p "dist" "${pkg_dir}/bin" "${pkg_dir}/systemd" "${pkg_dir}/themes/default" "${pkg_dir}/docs"
+
+          cp target/release/pleamar-dfr-setup "${pkg_dir}/pleamar-dfr-setup"
+          cp target/release/pleamar-dfr "${pkg_dir}/bin/pleamar-dfr"
+          cp target/release/pleamar-dfrd "${pkg_dir}/bin/pleamar-dfrd"
+          strip "${pkg_dir}/pleamar-dfr-setup" "${pkg_dir}/bin/pleamar-dfr" "${pkg_dir}/bin/pleamar-dfrd"
+
+          cp systemd/99-pleamar-dfr.rules systemd/pleamar-dfrd.service systemd/pleamar-dfr.service "${pkg_dir}/systemd/"
+          cp themes/default/touchbar.plm themes/default/touchbar.luau "${pkg_dir}/themes/default/"
+          cp docs/authoring-plm.md docs/hardware-setup.md "${pkg_dir}/docs/"
+          cp README.md LICENSE NOTICE "${pkg_dir}/"
+
+          tar -czf "dist/${pkg_dir}.tar.gz" "${pkg_dir}"
+          rm -rf "${pkg_dir}"
+
+      - name: Build Debian package (.deb)
+        run: |
+          mkdir -p dist
+          (cd crates/pleamar-dfr && cargo deb --no-build -o ../../dist/)
+
+      - name: Build RPM package (.rpm)
+        run: |
+          mkdir -p dist
+          cargo generate-rpm -p crates/pleamar-dfr -o dist/
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          for f in *; do
+            sha256sum "$f" > "${f}.sha256"
+          done
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Build combined SHA256SUMS.txt
+        run: |
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          cat *.sha256 > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

@@ -6,7 +6,7 @@ pkgdesc="Declarative MacBook Touch Bar customizer for Linux powered by Pleamar"
 arch=('x86_64' 'aarch64')
 url="https://github.com/12ohit/pleamar-dfr"
 license=('GPL-3.0-or-later')
-depends=('fontconfig' 'wayland' 'vulkan-icd-loader')
+depends=('fontconfig' 'libxkbcommon' 'pam' 'vulkan-icd-loader' 'wayland')
 makedepends=('cargo' 'git' 'clang' 'pkgconf')
 optdepends=(
   'wireplumber: PipeWire audio volume and mute controls (wpctl)'

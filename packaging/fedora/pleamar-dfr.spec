@@ -10,11 +10,17 @@ Source0:        %{name}-%{version}.tar.gz
 BuildRequires:  cargo >= 1.85
 BuildRequires:  rust >= 1.85
 BuildRequires:  gcc-c++
+BuildRequires:  pam-devel
 BuildRequires:  pkgconfig(fontconfig)
+BuildRequires:  pkgconfig(vulkan)
 BuildRequires:  pkgconfig(wayland-client)
+BuildRequires:  pkgconfig(xkbcommon)
 BuildRequires:  systemd-rpm-macros
 
 Requires:       fontconfig
+Requires:       libxkbcommon
+Requires:       pam-libs
+Requires:       vulkan-loader
 Requires:       wayland-libs
 Recommends:     wireplumber
 Recommends:     brightnessctl
