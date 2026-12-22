@@ -12,12 +12,12 @@ RuntimeDirectoryMode=0755
 Restart=on-failure
 RestartSec=2
 
-# Minimal privilege hardening compatible with DRM master, /dev/input, /dev/uinput, and /sys/class/backlight
+# Minimal privilege hardening compatible with DRM master, /dev/input, /dev/uinput, /sys/class/backlight, and T2 USB recovery
 NoNewPrivileges=yes
 ProtectHome=yes
 PrivateTmp=yes
 ProtectSystem=strict
-ReadWritePaths=/dev/dri /dev/input /dev/uinput /sys/class/backlight /run/pleamar-dfr
+ReadWritePaths=/dev/dri /dev/input /dev/uinput /sys/class/backlight /run/pleamar-dfr -/sys/bus/usb/devices -/sys/bus/usb/drivers/appletbdrm
 
 [Install]
 WantedBy=multi-user.target

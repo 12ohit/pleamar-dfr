@@ -1,12 +1,13 @@
 use pleamar_dfr_hal::{
-    BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, KeyAction, KeyCode, KeyEmitter,
-    LoggedKeyEvent, Orientation, PixelFormat, PixelShiftConfig, SimulatorBackend, SimulatorConfig,
-    TouchEvent, TouchInputBackend, TouchPhase, render_default_test_strip, transform_frame_to_vec,
+    BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyAction, KeyCode,
+    KeyEmitter, LoggedKeyEvent, Orientation, PixelFormat, PixelShiftConfig, SimulatorBackend,
+    SimulatorConfig, TouchEvent, TouchInputBackend, TouchPhase, render_default_test_strip,
+    transform_frame_to_vec,
 };
-use pleamar_dfr_hw::OledPowerConfig;
+use pleamar_dfr_hw::{HardwareState, OledPowerConfig, RecoveryConfig, T2RecoveryConfig};
 use pleamar_dfr_ipc::{IpcClient, IpcDisplay, IpcTouch};
 use pleamar_dfrd::{DaemonConfig, DaemonEngine, FallbackStrip};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 struct SharedSim(Arc<Mutex<SimulatorBackend>>);
@@ -264,4 +265,343 @@ fn daemon_engine_fallback_ipc_pixel_shift_and_oled_power() {
     }
     assert!(!engine.has_client());
     assert!(sim.lock().unwrap().frame_count() > before_fallback);
+}
+
+#[derive(Default)]
+struct MockLifecycleState {
+    display_active: bool,
+    touch_active: bool,
+    backlight_active: bool,
+    fail_display_reacquire: u32,
+    fail_touch_reopen: u32,
+    inject_touch_disconnect: bool,
+    inject_display_disconnect: bool,
+    display_releases: u32,
+    display_reacquires: u32,
+    touch_releases: u32,
+    touch_reopens: u32,
+    backlight_reopens: u32,
+}
+
+struct MockRecoveryBackend {
+    sim: Arc<Mutex<SimulatorBackend>>,
+    state: Arc<Mutex<MockLifecycleState>>,
+}
+
+impl DisplayBackend for MockRecoveryBackend {
+    fn geometry(&self) -> DisplayGeometry {
+        self.sim.lock().unwrap().geometry()
+    }
+
+    fn is_active(&self) -> bool {
+        self.state.lock().unwrap().display_active
+    }
+
+    fn release_device(&mut self) -> pleamar_dfr_hal::Result<()> {
+        let mut st = self.state.lock().unwrap();
+        st.display_active = false;
+        st.display_releases += 1;
+        Ok(())
+    }
+
+    fn reacquire(&mut self) -> pleamar_dfr_hal::Result<()> {
+        let mut st = self.state.lock().unwrap();
+        if st.fail_display_reacquire > 0 {
+            st.fail_display_reacquire -= 1;
+            return Err(HalError::Io("drm card still probing".into()));
+        }
+        st.display_active = true;
+        st.display_reacquires += 1;
+        Ok(())
+    }
+
+    fn present_frame(&mut self, frame: FrameSlice<'_>) -> pleamar_dfr_hal::Result<()> {
+        {
+            let mut st = self.state.lock().unwrap();
+            if st.inject_display_disconnect {
+                st.inject_display_disconnect = false;
+                st.display_active = false;
+                return Err(HalError::Disconnected("DRM EIO on dirtyfb".into()));
+            }
+            if !st.display_active {
+                return Err(HalError::Disconnected("DRM inactive".into()));
+            }
+        }
+        self.sim.lock().unwrap().present_frame(frame)
+    }
+
+    fn flush(&mut self) -> pleamar_dfr_hal::Result<()> {
+        self.sim.lock().unwrap().flush()
+    }
+}
+
+impl TouchInputBackend for MockRecoveryBackend {
+    fn is_active(&self) -> bool {
+        self.state.lock().unwrap().touch_active
+    }
+
+    fn release_device(&mut self) -> pleamar_dfr_hal::Result<()> {
+        let mut st = self.state.lock().unwrap();
+        st.touch_active = false;
+        st.touch_releases += 1;
+        Ok(())
+    }
+
+    fn reopen(&mut self) -> pleamar_dfr_hal::Result<()> {
+        let mut st = self.state.lock().unwrap();
+        if st.fail_touch_reopen > 0 {
+            st.fail_touch_reopen -= 1;
+            return Err(HalError::Io("evdev node still probing".into()));
+        }
+        st.touch_active = true;
+        st.touch_reopens += 1;
+        Ok(())
+    }
+
+    fn poll_events(&mut self, out: &mut Vec<TouchEvent>) -> pleamar_dfr_hal::Result<usize> {
+        {
+            let mut st = self.state.lock().unwrap();
+            if st.inject_touch_disconnect {
+                st.inject_touch_disconnect = false;
+                st.touch_active = false;
+                return Err(HalError::Disconnected("evdev ENODEV".into()));
+            }
+            if !st.touch_active {
+                return Ok(0);
+            }
+        }
+        self.sim.lock().unwrap().poll_events(out)
+    }
+}
+
+impl BacklightBackend for MockRecoveryBackend {
+    fn is_active(&self) -> bool {
+        self.state.lock().unwrap().backlight_active
+    }
+
+    fn reopen(&mut self) -> pleamar_dfr_hal::Result<()> {
+        let mut st = self.state.lock().unwrap();
+        st.backlight_active = true;
+        st.backlight_reopens += 1;
+        Ok(())
+    }
+
+    fn brightness(&self) -> pleamar_dfr_hal::Result<f32> {
+        if !self.state.lock().unwrap().backlight_active {
+            return Err(HalError::Disconnected("backlight inactive".into()));
+        }
+        self.sim.lock().unwrap().brightness()
+    }
+
+    fn set_brightness(&mut self, level: f32) -> pleamar_dfr_hal::Result<()> {
+        if !self.state.lock().unwrap().backlight_active {
+            return Err(HalError::Disconnected("backlight inactive".into()));
+        }
+        self.sim.lock().unwrap().set_brightness(level)
+    }
+
+    fn is_blanked(&self) -> pleamar_dfr_hal::Result<bool> {
+        if !self.state.lock().unwrap().backlight_active {
+            return Err(HalError::Disconnected("backlight inactive".into()));
+        }
+        self.sim.lock().unwrap().is_blanked()
+    }
+
+    fn set_blanked(&mut self, blanked: bool) -> pleamar_dfr_hal::Result<()> {
+        if !self.state.lock().unwrap().backlight_active {
+            return Err(HalError::Disconnected("backlight inactive".into()));
+        }
+        self.sim.lock().unwrap().set_blanked(blanked)
+    }
+}
+
+#[test]
+fn daemon_engine_handles_dormant_boot_prepare_for_sleep_and_disconnect_recovery() {
+    let pid = std::process::id();
+    let sock = std::env::temp_dir().join(format!("pleamar-dfrd-rec-{pid}.sock"));
+    let sysfs_root = std::env::temp_dir().join(format!("pleamar-dfrd-sysfs-{pid}"));
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_dir_all(&sysfs_root);
+
+    let usb_devs = sysfs_root.join("bus/usb/devices");
+    let drv_dir = sysfs_root.join("bus/usb/drivers/appletbdrm");
+    let t2_dev = usb_devs.join("7-6");
+    std::fs::create_dir_all(&t2_dev).unwrap();
+    std::fs::create_dir_all(&drv_dir).unwrap();
+    std::fs::write(t2_dev.join("idVendor"), "05ac\n").unwrap();
+    std::fs::write(t2_dev.join("idProduct"), "8302\n").unwrap();
+    std::fs::write(t2_dev.join("bConfigurationValue"), "1\n").unwrap();
+
+    let geom = DisplayGeometry {
+        logical_width: 2170,
+        logical_height: 60,
+        native_orientation: Orientation::Deg270,
+        pixel_format: PixelFormat::Xrgb8888,
+    };
+    let sim = Arc::new(Mutex::new(
+        SimulatorBackend::new(SimulatorConfig {
+            geometry: geom,
+            snapshot_path: None,
+            auto_snapshot: false,
+            initial_brightness: 1.0,
+            verbose: false,
+        })
+        .unwrap(),
+    ));
+
+    // Start dormant: DRM/evdev/backlight not ready yet and first DRM reacquire fails once.
+    let lifecycle = Arc::new(Mutex::new(MockLifecycleState {
+        display_active: false,
+        touch_active: false,
+        backlight_active: false,
+        fail_display_reacquire: 1,
+        fail_touch_reopen: 0,
+        ..Default::default()
+    }));
+
+    let mut engine = DaemonEngine::new(
+        DaemonConfig {
+            socket_path: sock.clone(),
+            socket_mode: 0o660,
+            pixel_shift: PixelShiftConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            recovery: RecoveryConfig {
+                initial_backoff: Duration::from_millis(50),
+                max_backoff: Duration::from_millis(200),
+                max_attempts: None,
+            },
+            t2_recovery: Some(T2RecoveryConfig {
+                usb_devices_root: usb_devs,
+                appletbdrm_driver_dir: drv_dir,
+                config_settle_delay: Duration::ZERO,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        Box::new(MockRecoveryBackend {
+            sim: sim.clone(),
+            state: lifecycle.clone(),
+        }),
+        Box::new(MockRecoveryBackend {
+            sim: sim.clone(),
+            state: lifecycle.clone(),
+        }),
+        Some(Box::new(MockRecoveryBackend {
+            sim: sim.clone(),
+            state: lifecycle.clone(),
+        })),
+        Box::new(SharedSim(sim.clone())),
+    )
+    .unwrap();
+
+    let (sleep_tx, sleep_rx) = mpsc::channel();
+    engine.set_sleep_receiver(sleep_rx);
+
+    // Dormant startup begins in Recovering without presenting to an inactive display.
+    assert!(matches!(
+        engine.hardware_state(),
+        HardwareState::Recovering { .. }
+    ));
+    assert_eq!(sim.lock().unwrap().frame_count(), 0);
+
+    // First step: T2 USB recovery cycles 0 -> 2, DRM reacquire fails once -> backoff.
+    let t0 = Instant::now();
+    engine.step(t0);
+    assert_eq!(
+        std::fs::read_to_string(t2_dev.join("bConfigurationValue"))
+            .unwrap()
+            .trim(),
+        "2"
+    );
+    assert!(matches!(
+        engine.hardware_state(),
+        HardwareState::Recovering { attempt: 1, .. }
+    ));
+
+    // Advance past backoff -> DRM, evdev, backlight reacquire and fallback strip renders.
+    engine.step(t0 + Duration::from_millis(60));
+    assert_eq!(engine.hardware_state(), HardwareState::Healthy);
+    assert_eq!(sim.lock().unwrap().frame_count(), 1);
+    assert_eq!(lifecycle.lock().unwrap().display_reacquires, 1);
+    assert_eq!(lifecycle.lock().unwrap().touch_reopens, 1);
+    assert_eq!(lifecycle.lock().unwrap().backlight_reopens, 1);
+
+    // Connect a user-session client and submit a distinct custom frame.
+    let client = std::thread::scope(|s| {
+        let h = s.spawn(|| IpcClient::connect(&sock).unwrap());
+        while !engine.has_client() {
+            engine.step(t0 + Duration::from_millis(70));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        h.join().unwrap()
+    });
+    let logical = render_default_test_strip(geom.logical_width, geom.logical_height, Some(3));
+    let (pw, ph, phys) = transform_frame_to_vec(
+        &logical,
+        geom.logical_width,
+        geom.logical_height,
+        PixelFormat::Rgba8888,
+        geom.pixel_format,
+        geom.native_orientation,
+    )
+    .unwrap();
+    let mut disp = IpcDisplay(client.clone());
+    let frames_before_client = sim.lock().unwrap().frame_count();
+    let phys_clone = phys.clone();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            disp.present_frame(FrameSlice {
+                width: pw,
+                height: ph,
+                format: geom.pixel_format,
+                data: &phys_clone,
+                dirty_rect: None,
+            })
+            .unwrap();
+        });
+        for _ in 0..50 {
+            engine.step(t0 + Duration::from_millis(80));
+            if sim.lock().unwrap().frame_count() > frames_before_client {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let frames_after_client = sim.lock().unwrap().frame_count();
+    assert!(frames_after_client > frames_before_client);
+    let expected_rgba = sim.lock().unwrap().logical_rgba().to_vec();
+
+    // PrepareForSleep(true) -> releases DRM and evdev, enters Suspended, presents nothing.
+    sleep_tx.send(true).unwrap();
+    engine.step(t0 + Duration::from_millis(100));
+    assert_eq!(engine.hardware_state(), HardwareState::Suspended);
+    assert_eq!(lifecycle.lock().unwrap().display_releases, 1);
+    assert_eq!(lifecycle.lock().unwrap().touch_releases, 1);
+    assert!(!lifecycle.lock().unwrap().display_active);
+    assert!(!lifecycle.lock().unwrap().touch_active);
+    assert_eq!(sim.lock().unwrap().frame_count(), frames_after_client);
+
+    // PrepareForSleep(false) -> reacquires backends and re-presents cached client frame!
+    sleep_tx.send(false).unwrap();
+    engine.step(t0 + Duration::from_millis(500));
+    assert_eq!(engine.hardware_state(), HardwareState::Healthy);
+    assert_eq!(lifecycle.lock().unwrap().display_reacquires, 2);
+    assert_eq!(lifecycle.lock().unwrap().touch_reopens, 2);
+    assert_eq!(sim.lock().unwrap().frame_count(), frames_after_client + 1);
+    assert_eq!(sim.lock().unwrap().logical_rgba(), expected_rgba.as_slice());
+
+    // Mid-stream HalError::Disconnected on evdev -> releases, recovers, and re-presents frame!
+    lifecycle.lock().unwrap().inject_touch_disconnect = true;
+    engine.step(t0 + Duration::from_millis(600));
+    assert_eq!(engine.hardware_state(), HardwareState::Healthy);
+    assert_eq!(lifecycle.lock().unwrap().display_releases, 2);
+    assert_eq!(lifecycle.lock().unwrap().touch_releases, 2);
+    assert_eq!(lifecycle.lock().unwrap().display_reacquires, 3);
+    assert_eq!(lifecycle.lock().unwrap().touch_reopens, 3);
+    assert_eq!(sim.lock().unwrap().frame_count(), frames_after_client + 2);
+    assert_eq!(sim.lock().unwrap().logical_rgba(), expected_rgba.as_slice());
+
+    let _ = std::fs::remove_dir_all(&sysfs_root);
 }

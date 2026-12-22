@@ -31,6 +31,21 @@ pub trait DisplayBackend: Send {
     fn flush(&mut self) -> Result<()> {
         Ok(())
     }
+
+    /// Returns `true` when the display backend currently holds an active device handle.
+    fn is_active(&self) -> bool {
+        true
+    }
+
+    /// Releases display device handles / DRM master cleanly before system sleep.
+    fn release_device(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Re-acquires display device handles after sleep, disconnect, or dormant startup.
+    fn reacquire(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Lifecycle phase of a multitouch contact slot.
@@ -91,6 +106,24 @@ impl TouchEvent {
 pub trait TouchInputBackend: Send {
     /// Appends all currently available touch events into `out` and returns how many were pushed.
     fn poll_events(&mut self, out: &mut Vec<TouchEvent>) -> Result<usize>;
+
+    /// Returns `true` when the touch input backend currently holds an active device handle.
+    fn is_active(&self) -> bool {
+        true
+    }
+
+    /// Releases exclusive input grabs and closes device handles cleanly before sleep.
+    fn release_device(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Re-opens the touch input device after sleep, disconnect, or dormant startup.
+    fn reopen(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Updates the display geometry used to un-rotate physical touch coordinates.
+    fn set_display_geometry(&mut self, _geometry: DisplayGeometry) {}
 }
 
 /// OLED backlight brightness and blanking control (`/sys/class/backlight` or simulator).
@@ -110,6 +143,16 @@ pub trait BacklightBackend: Send {
     /// Returns the number of discrete hardware brightness steps when backed by coarse sysfs steps.
     fn steps(&self) -> Option<u32> {
         None
+    }
+
+    /// Returns `true` when the backlight backend currently has an active control node.
+    fn is_active(&self) -> bool {
+        true
+    }
+
+    /// Re-discovers and re-opens the backlight node after sleep or late driver probe.
+    fn reopen(&mut self) -> Result<()> {
+        Ok(())
     }
 }
 

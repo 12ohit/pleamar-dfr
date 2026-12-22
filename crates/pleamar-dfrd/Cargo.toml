@@ -11,3 +11,4 @@ pleamar-dfr-hal = { workspace = true }
 pleamar-dfr-hw = { workspace = true }
 pleamar-dfr-ipc = { workspace = true }
 libc = "0.2"
+zbus = "5.19"

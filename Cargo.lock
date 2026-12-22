@@ -2294,6 +2294,7 @@ dependencies = [
  "pleamar-dfr-hal",
  "pleamar-dfr-hw",
  "pleamar-dfr-ipc",
+ "zbus",
 ]
 
 [[package]]

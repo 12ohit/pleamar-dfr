@@ -290,22 +290,112 @@ struct DumbBuffer {
 // by `DrmDisplayBackend`, which requires `&mut self` for all writes and unmaps on Drop.
 unsafe impl Send for DumbBuffer {}
 
-/// Linux DRM/KMS double-buffered dumb-buffer display backend.
-pub struct DrmDisplayBackend {
-    config: DrmConfig,
+struct DrmActive {
     fd: OwnedFd,
     mode_info: DrmModeInfo,
     raw_mode: DrmModeModeInfo,
-    geometry: DisplayGeometry,
     buffers: [DumbBuffer; 2],
     front: usize,
     use_page_flip: bool,
+}
+
+impl Drop for DrmActive {
+    fn drop(&mut self) {
+        let raw_fd = self.fd.as_raw_fd();
+        let placeholder = DumbBuffer {
+            handle: 0,
+            fb_id: 0,
+            pitch: 0,
+            size: 0,
+            map_ptr: std::ptr::null_mut(),
+        };
+        let b0 = std::mem::replace(&mut self.buffers[0], placeholder);
+        let placeholder2 = DumbBuffer {
+            handle: 0,
+            fb_id: 0,
+            pitch: 0,
+            size: 0,
+            map_ptr: std::ptr::null_mut(),
+        };
+        let b1 = std::mem::replace(&mut self.buffers[1], placeholder2);
+        destroy_dumb_fb(raw_fd, b0);
+        destroy_dumb_fb(raw_fd, b1);
+        let _ = unsafe { ioctl_noarg(raw_fd, io(DRM_IOCTL_BASE, 0x1f), "DRM_IOCTL_DROP_MASTER") };
+    }
+}
+
+/// Linux DRM/KMS double-buffered dumb-buffer display backend.
+pub struct DrmDisplayBackend {
+    config: DrmConfig,
+    geometry: DisplayGeometry,
+    active: Option<DrmActive>,
 }
 
 impl DrmDisplayBackend {
     /// Discovers the Touch Bar DRM device, acquires master, sets the active mode,
     /// and allocates double-buffered XRGB8888 dumb buffers.
     pub fn open(config: DrmConfig) -> Result<Self> {
+        let (active, geometry) = Self::open_active(&config)?;
+        Ok(Self {
+            config,
+            geometry,
+            active: Some(active),
+        })
+    }
+
+    /// Creates a dormant [`DrmDisplayBackend`] without failing when the Touch Bar
+    /// DRM device has not probed yet; call [`Self::reacquire`] to attach later.
+    #[must_use]
+    pub fn open_dormant(config: DrmConfig) -> Self {
+        let mut geometry = DisplayGeometry::macbook_intel_2170x60();
+        if let Some(rot) = config.orientation_override {
+            geometry.native_orientation = rot;
+        }
+        Self {
+            config,
+            geometry,
+            active: None,
+        }
+    }
+
+    /// Opens the Touch Bar DRM device if present, or returns a dormant backend so
+    /// the daemon can recover once the kernel driver finishes probing.
+    #[must_use]
+    pub fn open_or_dormant(config: DrmConfig) -> Self {
+        match Self::open(config.clone()) {
+            Ok(backend) => backend,
+            Err(_) => Self::open_dormant(config),
+        }
+    }
+
+    /// Returns `true` if a DRM device and dumb buffers are currently acquired.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// Returns metadata for the bound DRM connector and CRTC when active.
+    #[must_use]
+    pub fn mode_info(&self) -> Option<&DrmModeInfo> {
+        self.active.as_ref().map(|a| &a.mode_info)
+    }
+
+    /// Releases dumb buffers, drops DRM master, and closes the DRM file descriptor.
+    pub fn release_device(&mut self) {
+        self.active = None;
+    }
+
+    /// Drops current DRM resources and re-discovers/re-initializes the panel
+    /// (used after suspend/resume or USB/BCE bus reset).
+    pub fn reacquire(&mut self) -> Result<()> {
+        self.release_device();
+        let (active, geometry) = Self::open_active(&self.config)?;
+        self.geometry = geometry;
+        self.active = Some(active);
+        Ok(())
+    }
+
+    fn open_active(config: &DrmConfig) -> Result<(DrmActive, DisplayGeometry)> {
         let candidates = match &config.card_path {
             Some(path) => vec![path.clone()],
             None => enumerate_dri_cards(Path::new("/dev/dri"))?,
@@ -332,8 +422,8 @@ impl DrmDisplayBackend {
             {
                 continue;
             }
-            if let Ok(backend) = Self::init_on_fd(config.clone(), owned, card_path, driver) {
-                return Ok(backend);
+            if let Ok(res) = Self::init_on_fd(config, owned, card_path, driver) {
+                return Ok(res);
             }
         }
 
@@ -343,27 +433,12 @@ impl DrmDisplayBackend {
         )))
     }
 
-    /// Returns metadata for the bound DRM connector and CRTC.
-    #[must_use]
-    pub fn mode_info(&self) -> &DrmModeInfo {
-        &self.mode_info
-    }
-
-    /// Drops current DRM resources and re-discovers/re-initializes the panel
-    /// (used after suspend/resume or USB/BCE bus reset).
-    pub fn reacquire(&mut self) -> Result<()> {
-        let fresh = Self::open(self.config.clone())?;
-        let old = std::mem::replace(self, fresh);
-        drop(old);
-        Ok(())
-    }
-
     fn init_on_fd(
-        config: DrmConfig,
+        config: &DrmConfig,
         fd: OwnedFd,
         card_path: PathBuf,
         driver_name: String,
-    ) -> Result<Self> {
+    ) -> Result<(DrmActive, DisplayGeometry)> {
         let raw_fd = fd.as_raw_fd();
         unsafe { ioctl_noarg(raw_fd, io(DRM_IOCTL_BASE, 0x1e), "DRM_IOCTL_SET_MASTER") }?;
 
@@ -398,8 +473,13 @@ impl DrmDisplayBackend {
             (phys_w, phys_h)
         };
 
-        Ok(Self {
-            config,
+        let geometry = DisplayGeometry {
+            logical_width,
+            logical_height,
+            native_orientation: orientation,
+            pixel_format: PixelFormat::Xrgb8888,
+        };
+        let active = DrmActive {
             fd,
             mode_info: DrmModeInfo {
                 card_path,
@@ -411,47 +491,30 @@ impl DrmDisplayBackend {
                 vrefresh: raw_mode.vrefresh,
             },
             raw_mode,
-            geometry: DisplayGeometry {
-                logical_width,
-                logical_height,
-                native_orientation: orientation,
-                pixel_format: PixelFormat::Xrgb8888,
-            },
             buffers: [buf0, buf1],
             front: 0,
             use_page_flip: true,
-        })
-    }
-}
-
-impl Drop for DrmDisplayBackend {
-    fn drop(&mut self) {
-        let raw_fd = self.fd.as_raw_fd();
-        let placeholder = DumbBuffer {
-            handle: 0,
-            fb_id: 0,
-            pitch: 0,
-            size: 0,
-            map_ptr: std::ptr::null_mut(),
         };
-        let b0 = std::mem::replace(&mut self.buffers[0], placeholder);
-        let placeholder2 = DumbBuffer {
-            handle: 0,
-            fb_id: 0,
-            pitch: 0,
-            size: 0,
-            map_ptr: std::ptr::null_mut(),
-        };
-        let b1 = std::mem::replace(&mut self.buffers[1], placeholder2);
-        destroy_dumb_fb(raw_fd, b0);
-        destroy_dumb_fb(raw_fd, b1);
-        let _ = unsafe { ioctl_noarg(raw_fd, io(DRM_IOCTL_BASE, 0x1f), "DRM_IOCTL_DROP_MASTER") };
+        Ok((active, geometry))
     }
 }
 
 impl DisplayBackend for DrmDisplayBackend {
     fn geometry(&self) -> DisplayGeometry {
         self.geometry
+    }
+
+    fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    fn release_device(&mut self) -> pleamar_dfr_hal::Result<()> {
+        self.release_device();
+        Ok(())
+    }
+
+    fn reacquire(&mut self) -> pleamar_dfr_hal::Result<()> {
+        self.reacquire().map_err(HalError::from)
     }
 
     fn present_frame(&mut self, frame: FrameSlice<'_>) -> pleamar_dfr_hal::Result<()> {
@@ -476,8 +539,14 @@ impl DisplayBackend for DrmDisplayBackend {
             });
         }
 
-        let back_idx = 1 - self.front;
-        let back = &mut self.buffers[back_idx];
+        let Some(active) = self.active.as_mut() else {
+            return Err(HalError::Disconnected(
+                "DRM display device is not attached".into(),
+            ));
+        };
+
+        let back_idx = 1 - active.front;
+        let back = &mut active.buffers[back_idx];
         let src_stride = pw as usize * 4;
         let dst_stride = back.pitch as usize;
 
@@ -496,7 +565,7 @@ impl DisplayBackend for DrmDisplayBackend {
             }
         }
 
-        let raw_fd = self.fd.as_raw_fd();
+        let raw_fd = active.fd.as_raw_fd();
         let fb_id = back.fb_id;
 
         if self.config.use_dirtyfb {
@@ -514,34 +583,49 @@ impl DisplayBackend for DrmDisplayBackend {
                     y2: ph as u16,
                 },
             };
-            let _ = dirty_fb(raw_fd, fb_id, clip);
+            if let Err(e) = dirty_fb(raw_fd, fb_id, clip)
+                && e.is_recoverable_disconnect()
+            {
+                self.active = None;
+                return Err(e.into());
+            }
         }
 
-        if self.use_page_flip {
-            match page_flip(raw_fd, self.mode_info.crtc_id, fb_id) {
+        if active.use_page_flip {
+            match page_flip(raw_fd, active.mode_info.crtc_id, fb_id) {
                 Ok(()) => {
                     wait_flip_complete(raw_fd);
-                    self.front = back_idx;
+                    active.front = back_idx;
                     return Ok(());
                 }
                 Err(HwError::Os {
                     errno: libc::EINVAL | libc::ENOTSUP | libc::ENOSYS,
                     ..
                 }) => {
-                    self.use_page_flip = false;
+                    active.use_page_flip = false;
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => {
+                    if e.is_recoverable_disconnect() {
+                        self.active = None;
+                    }
+                    return Err(e.into());
+                }
             }
         }
 
-        set_crtc(
+        if let Err(e) = set_crtc(
             raw_fd,
-            self.mode_info.crtc_id,
+            active.mode_info.crtc_id,
             fb_id,
-            self.mode_info.connector_id,
-            self.raw_mode,
-        )?;
-        self.front = back_idx;
+            active.mode_info.connector_id,
+            active.raw_mode,
+        ) {
+            if e.is_recoverable_disconnect() {
+                self.active = None;
+            }
+            return Err(e.into());
+        }
+        active.front = back_idx;
         Ok(())
     }
 }

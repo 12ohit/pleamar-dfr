@@ -1,15 +1,18 @@
 use pleamar_dfr_hal::{
-    BacklightBackend, DisplayGeometry, KeyAction, KeyCode, Orientation, TouchPhase,
+    BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyAction, KeyCode,
+    Orientation, TouchInputBackend, TouchPhase,
 };
 use pleamar_dfr_hw::backlight::BacklightConfig;
 use pleamar_dfr_hw::drm::enumerate_dri_cards;
 use pleamar_dfr_hw::evdev::RawInputEvent;
 use pleamar_dfr_hw::{
-    AbsAxisBounds, DrmConfig, EvdevConfig, HardwareState, HwError, KeyboardActivity,
-    KeyboardStateTracker, MtStateMachine, OledPowerConfig, OledPowerManager, OledPowerState,
-    RecoveryAction, RecoveryConfig, RecoverySupervisor, SysfsBacklightBackend, build_key_sequence,
+    AbsAxisBounds, DrmConfig, DrmDisplayBackend, EvdevConfig, EvdevTouchBackend, HardwareState,
+    HwError, KeyboardActivity, KeyboardStateTracker, MtStateMachine, OledPowerConfig,
+    OledPowerManager, OledPowerState, RecoveryAction, RecoveryConfig, RecoverySupervisor,
+    SysfsBacklightBackend, T2RecoveryConfig, T2RecoveryOutcome, build_key_sequence,
     discover_primary_backlight_dir, infer_orientation, is_touchbar_drm_driver, key_code_to_linux,
     matches_keyboard_input, matches_pointer_input, matches_touchbar_input, read_backlight_level,
+    recover_t2_touchbar,
 };
 use std::time::{Duration, Instant};
 
@@ -205,7 +208,11 @@ fn evdev_landscape_digitizer_skips_display_axis_swap() {
     assert!((out[0].norm_x - 983.0 / 32767.0).abs() < 1e-4);
     assert!((out[0].norm_y - 64.0 / 127.0).abs() < 1e-4);
 
-    // Once real Y variation was never seen (on a fresh 1D strip), Y=0 centers at 0.5
+    // Slot 1 with Y=0 centers vertically per-contact even after slot 0 reported Y=64.
+    assert!((out[1].norm_x - 16383.0 / 32767.0).abs() < 1e-4);
+    assert!((out[1].norm_y - 0.5).abs() < 1e-4);
+
+    // On a fresh 1D strip, Y=0 also centers at 0.5, and edge noise is clamped inside the strip.
     let mut mt_1d = MtStateMachine::new(bounds, geom);
     let mut out_1d = Vec::new();
     for ev in [
@@ -214,12 +221,20 @@ fn evdev_landscape_digitizer_skips_display_axis_swap() {
         raw_ev(1, 0, 3, 0x35, 983),
         raw_ev(1, 0, 3, 0x36, 0),
         raw_ev(1, 0, 0, 0, 0),
+        raw_ev(1, 5_000, 3, 0x39, -1),
+        raw_ev(1, 5_000, 0, 0, 0),
+        raw_ev(1, 10_000, 3, 0x2f, 1),
+        raw_ev(1, 10_000, 3, 0x39, 2),
+        raw_ev(1, 10_000, 3, 0x35, 31000),
+        raw_ev(1, 10_000, 3, 0x36, 1),
+        raw_ev(1, 10_000, 0, 0, 0),
     ] {
         mt_1d.push_event(&ev, &mut out_1d);
     }
-    assert_eq!(out_1d.len(), 1);
+    assert_eq!(out_1d.len(), 3);
     assert!((out_1d[0].norm_x - 983.0 / 32767.0).abs() < 1e-4);
     assert!((out_1d[0].norm_y - 0.5).abs() < 1e-4);
+    assert!((out_1d[2].norm_y - 0.08).abs() < 1e-4);
 }
 
 #[test]
@@ -244,13 +259,13 @@ fn sysfs_backlight_discovery_and_oled_power_manager() {
         ..Default::default()
     };
     let mut bl = SysfsBacklightBackend::open(bl_cfg.clone()).unwrap();
-    assert_eq!(bl.device_dir(), appletb);
+    assert_eq!(bl.device_dir(), Some(appletb.as_path()));
     assert_eq!(
         discover_primary_backlight_dir(&bl_cfg).as_deref(),
         Some(intel.as_path())
     );
     assert!((read_backlight_level(&intel).unwrap() - 0.5).abs() < 1e-4);
-    assert_eq!(bl.max_brightness(), 255);
+    assert_eq!(bl.max_brightness(), Some(255));
     assert!(!bl.is_blanked().unwrap());
 
     let t0 = Instant::now();
@@ -504,4 +519,189 @@ fn keyboard_tracker_detects_fn_and_activity() {
     );
     let p2 = KeyboardStateTracker::process_pointer_events(&[raw_ev(5, 0, 3, 0x35, 1200)]);
     assert!(p2.any_pointer_activity);
+}
+
+#[test]
+fn hw_error_maps_to_hal_disconnected_preserving_variant() {
+    let disc: HalError = HwError::Disconnected("usb reset".into()).into();
+    assert!(matches!(disc, HalError::Disconnected(ref s) if s == "usb reset"));
+
+    let epipe: HalError = HwError::Os {
+        op: "write",
+        errno: libc::EPIPE,
+        msg: "broken pipe".into(),
+    }
+    .into();
+    assert!(matches!(epipe, HalError::Disconnected(_)));
+
+    let missing: HalError = HwError::DeviceNotFound("no card".into()).into();
+    assert!(matches!(missing, HalError::Io(_)));
+}
+
+#[test]
+fn dormant_backends_report_inactive_until_reopened() {
+    let root = std::env::temp_dir().join(format!("pleamar-dfr-dormant-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+
+    let mut drm = DrmDisplayBackend::open_dormant(DrmConfig::default());
+    assert!(!drm.is_active());
+    assert!(drm.mode_info().is_none());
+    let geom = drm.geometry();
+    let (pw, ph) = geom.physical_dimensions();
+    let frame_bytes = vec![0u8; geom.physical_byte_len()];
+    let err = DisplayBackend::present_frame(
+        &mut drm,
+        FrameSlice {
+            width: pw,
+            height: ph,
+            format: geom.pixel_format,
+            data: &frame_bytes,
+            dirty_rect: None,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, HalError::Disconnected(_)));
+
+    let mut evdev = EvdevTouchBackend::open_dormant(EvdevConfig::default());
+    assert!(!evdev.is_active());
+    let mut events = Vec::new();
+    assert_eq!(evdev.poll_events(&mut events).unwrap(), 0);
+
+    let mut bl = SysfsBacklightBackend::open_dormant(BacklightConfig {
+        sysfs_root: root.clone(),
+        ..Default::default()
+    });
+    assert!(!bl.is_active());
+    assert!(matches!(
+        bl.brightness().unwrap_err(),
+        HalError::Disconnected(_)
+    ));
+
+    // Once sysfs backlight directory appears, reopen attaches cleanly.
+    let appletb = root.join("appletb_backlight");
+    std::fs::create_dir_all(&appletb).unwrap();
+    std::fs::write(appletb.join("max_brightness"), "2\n").unwrap();
+    std::fs::write(appletb.join("brightness"), "2\n").unwrap();
+    BacklightBackend::reopen(&mut bl).unwrap();
+    assert!(bl.is_active());
+    assert!((bl.brightness().unwrap() - 1.0).abs() < 1e-4);
+
+    // If sysfs disappears (e.g. USB reset), write returns Disconnected and clears active state.
+    std::fs::remove_dir_all(&appletb).unwrap();
+    assert!(matches!(
+        bl.set_brightness(0.5).unwrap_err(),
+        HalError::Disconnected(_)
+    ));
+    assert!(!bl.is_active());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn t2_usb_recovery_handles_missing_bound_unbound_and_config_cycling() {
+    let root = std::env::temp_dir().join(format!("pleamar-dfr-t2usb-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let usb_devs = root.join("bus/usb/devices");
+    let drv_dir = root.join("bus/usb/drivers/appletbdrm");
+    std::fs::create_dir_all(&usb_devs).unwrap();
+    std::fs::create_dir_all(&drv_dir).unwrap();
+
+    let cfg = T2RecoveryConfig {
+        usb_devices_root: usb_devs.clone(),
+        appletbdrm_driver_dir: drv_dir.clone(),
+        config_settle_delay: Duration::ZERO,
+        ..Default::default()
+    };
+
+    // 1. No 05ac:8302 device present (e.g. Asahi M1/M2 or desktop) -> NotPresent
+    assert_eq!(
+        recover_t2_touchbar(&cfg, false).unwrap(),
+        T2RecoveryOutcome::NotPresent
+    );
+
+    // 2. Device present in config 1 -> cycles bConfigurationValue 0 -> 2
+    let dev = usb_devs.join("7-6");
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::write(dev.join("idVendor"), "05ac\n").unwrap();
+    std::fs::write(dev.join("idProduct"), "8302\n").unwrap();
+    std::fs::write(dev.join("bConfigurationValue"), "1\n").unwrap();
+
+    let out1 = recover_t2_touchbar(&cfg, false).unwrap();
+    assert_eq!(
+        out1,
+        T2RecoveryOutcome::Recovered {
+            device_name: "7-6".to_owned(),
+            previous_config: "1".to_owned(),
+            cycled_config: true,
+            bound_driver: false,
+        }
+    );
+    assert_eq!(
+        std::fs::read_to_string(dev.join("bConfigurationValue"))
+            .unwrap()
+            .trim(),
+        "2"
+    );
+
+    // 3. Config 2 with bInterfaceClass == "10" interface 7-6:2.1 unbound -> cycles 0 -> 2
+    let iface = dev.join("7-6:2.1");
+    std::fs::create_dir_all(&iface).unwrap();
+    std::fs::write(iface.join("bInterfaceClass"), "10\n").unwrap();
+    let out2 = recover_t2_touchbar(&cfg, false).unwrap();
+    assert_eq!(
+        out2,
+        T2RecoveryOutcome::Recovered {
+            device_name: "7-6".to_owned(),
+            previous_config: "2".to_owned(),
+            cycled_config: true,
+            bound_driver: false,
+        }
+    );
+
+    // 4. Direct bind works when appletbdrm/bind exists and driver symlink appears
+    std::fs::write(drv_dir.join("bind"), "").unwrap();
+    std::os::unix::fs::symlink(&drv_dir, iface.join("driver")).unwrap();
+    assert_eq!(
+        recover_t2_touchbar(&cfg, false).unwrap(),
+        T2RecoveryOutcome::AlreadyBound {
+            device_name: "7-6".to_owned(),
+            interface_name: Some("7-6:2.1".to_owned()),
+        }
+    );
+
+    // 5. Force cycle even when bound -> cycles 0 -> 2
+    let out_forced = recover_t2_touchbar(&cfg, true).unwrap();
+    assert_eq!(
+        out_forced,
+        T2RecoveryOutcome::Recovered {
+            device_name: "7-6".to_owned(),
+            previous_config: "2".to_owned(),
+            cycled_config: true,
+            bound_driver: true,
+        }
+    );
+
+    // 6. Unbound interface with driver/bind file -> attempts direct bind (writes interface name)
+    // and falls back to 0 -> 2 config cycle when mock kernel doesn't populate symlink.
+    std::fs::remove_file(iface.join("driver")).unwrap();
+    std::fs::write(drv_dir.join("bind"), "").unwrap();
+    let out_bound = recover_t2_touchbar(&cfg, false).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(drv_dir.join("bind"))
+            .unwrap()
+            .trim(),
+        "7-6:2.1"
+    );
+    assert_eq!(
+        out_bound,
+        T2RecoveryOutcome::Recovered {
+            device_name: "7-6".to_owned(),
+            previous_config: "2".to_owned(),
+            cycled_config: true,
+            bound_driver: false,
+        }
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
 }

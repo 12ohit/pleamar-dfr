@@ -33,6 +33,8 @@ pub enum HalError {
     },
     /// Brightness or normalized coordinate was out of valid range or non-finite.
     InvalidValue(String),
+    /// Device or hardware link disconnected, suspended, or hot-unplugged.
+    Disconnected(String),
     /// Underlying I/O or backend failure.
     Io(String),
 }
@@ -54,6 +56,7 @@ impl fmt::Display for HalError {
                 )
             }
             Self::InvalidValue(msg) => write!(f, "invalid value: {msg}"),
+            Self::Disconnected(msg) => write!(f, "hal device disconnected: {msg}"),
             Self::Io(msg) => write!(f, "hal I/O error: {msg}"),
         }
     }

@@ -3,7 +3,7 @@
 use crate::ioctl::{io, ior, iow};
 use crate::{HwError, Result};
 use pleamar_dfr_hal::{
-    DisplayGeometry, Orientation, TouchEvent, TouchInputBackend, TouchPhase,
+    DisplayGeometry, HalError, Orientation, TouchEvent, TouchInputBackend, TouchPhase,
     map_physical_to_logical_norm,
 };
 use std::fs::{File, OpenOptions};
@@ -190,6 +190,7 @@ struct MtSlotState {
     pending_down: bool,
     pending_up: bool,
     moved: bool,
+    has_y: bool,
     raw_x: i32,
     raw_y: i32,
 }
@@ -200,7 +201,6 @@ pub struct MtStateMachine {
     bounds: AbsAxisBounds,
     geometry: DisplayGeometry,
     touch_orientation: Orientation,
-    y_axis_active: bool,
     current_slot: usize,
     slots: [MtSlotState; MAX_SLOTS],
 }
@@ -220,13 +220,16 @@ impl MtStateMachine {
         geometry: DisplayGeometry,
         touch_orientation: Orientation,
     ) -> Self {
+        let slot_default = MtSlotState {
+            raw_y: bounds.min_y,
+            ..Default::default()
+        };
         Self {
             bounds,
             geometry,
             touch_orientation,
-            y_axis_active: false,
             current_slot: 0,
-            slots: [MtSlotState::default(); MAX_SLOTS],
+            slots: [slot_default; MAX_SLOTS],
         }
     }
 
@@ -273,10 +276,10 @@ impl MtStateMachine {
                 }
             }
             ABS_MT_POSITION_Y => {
-                if value != self.bounds.min_y && value != 0 {
-                    self.y_axis_active = true;
-                }
                 let slot = &mut self.slots[self.current_slot];
+                if value != self.bounds.min_y && value != 0 {
+                    slot.has_y = true;
+                }
                 if slot.raw_y != value {
                     slot.raw_y = value;
                     slot.moved = true;
@@ -290,22 +293,25 @@ impl MtStateMachine {
         let (norm_px, norm_py) = self.bounds.normalize(slot.raw_x, slot.raw_y);
         let (norm_lx, mut norm_ly) =
             map_physical_to_logical_norm(norm_px, norm_py, self.touch_orientation);
-        // Apple T2 Touch Bar digitizers (05ac:8302) report ABS_MT_POSITION_Y=0 for all touches
-        // despite declaring 0..=127; center vertically on the strip until Y variation appears.
-        if !self.y_axis_active
-            && matches!(
-                self.touch_orientation,
-                Orientation::Deg0 | Orientation::Deg180
-            )
-            && slot.raw_y == self.bounds.min_y
-        {
-            norm_ly = 0.5;
+        // Apple T2 Touch Bar digitizers (05ac:8302) report ABS_MT_POSITION_Y=0 for touches
+        // without vertical telemetry despite declaring 0..=127; center per-contact at 0.5
+        // when no non-zero Y was reported for that contact, and keep edge touches inside strip.
+        if matches!(
+            self.touch_orientation,
+            Orientation::Deg0 | Orientation::Deg180
+        ) {
+            if !slot.has_y && slot.raw_y == self.bounds.min_y {
+                norm_ly = 0.5;
+            } else if self.geometry.logical_height <= 80 {
+                norm_ly = norm_ly.clamp(0.08, 0.92);
+            }
         }
         (norm_lx, norm_ly)
     }
 
     fn flush_report(&mut self, ts_ms: u64, out: &mut Vec<TouchEvent>) {
         let mut emitted = Vec::new();
+        let min_y = self.bounds.min_y;
         for (slot_idx, slot) in self.slots.iter_mut().enumerate() {
             let phase = if slot.pending_down {
                 slot.pending_down = false;
@@ -314,7 +320,11 @@ impl MtStateMachine {
             } else if slot.pending_up {
                 slot.pending_up = false;
                 slot.moved = false;
-                Some(TouchPhase::Up)
+                let snapshot = *slot;
+                slot.raw_y = min_y;
+                slot.has_y = false;
+                emitted.push((slot_idx as u32, TouchPhase::Up, snapshot));
+                None
             } else if slot.active && slot.moved {
                 slot.moved = false;
                 Some(TouchPhase::Move)
@@ -341,11 +351,15 @@ impl MtStateMachine {
 
     fn cancel_all(&mut self, ts_ms: u64, out: &mut Vec<TouchEvent>) {
         let mut canceled = Vec::new();
+        let min_y = self.bounds.min_y;
         for (slot_idx, slot) in self.slots.iter_mut().enumerate() {
             if slot.active || slot.pending_down {
                 canceled.push((slot_idx as u32, *slot));
             }
-            *slot = MtSlotState::default();
+            *slot = MtSlotState {
+                raw_y: min_y,
+                ..MtSlotState::default()
+            };
         }
         for (slot_idx, slot) in canceled {
             let (norm_lx, norm_ly) = self.map_slot_logical_norm(&slot);
@@ -361,9 +375,7 @@ impl MtStateMachine {
     }
 }
 
-/// Linux `evdev` multitouch input backend.
-pub struct EvdevTouchBackend {
-    config: EvdevConfig,
+struct EvdevActive {
     device_path: PathBuf,
     device_name: String,
     fd: OwnedFd,
@@ -371,9 +383,110 @@ pub struct EvdevTouchBackend {
     mt: MtStateMachine,
 }
 
+impl Drop for EvdevActive {
+    fn drop(&mut self) {
+        if self.grabbed {
+            let _ = set_grab(self.fd.as_raw_fd(), false);
+        }
+    }
+}
+
+/// Linux `evdev` multitouch input backend.
+pub struct EvdevTouchBackend {
+    config: EvdevConfig,
+    active: Option<EvdevActive>,
+}
+
 impl EvdevTouchBackend {
     /// Discovers and opens the Touch Bar `evdev` device.
     pub fn open(config: EvdevConfig) -> Result<Self> {
+        let active = Self::open_active(&config)?;
+        Ok(Self {
+            config,
+            active: Some(active),
+        })
+    }
+
+    /// Creates a dormant [`EvdevTouchBackend`] without failing when the Touch Bar
+    /// digitizer has not probed yet; call [`Self::reopen`] to attach later.
+    #[must_use]
+    pub fn open_dormant(config: EvdevConfig) -> Self {
+        Self {
+            config,
+            active: None,
+        }
+    }
+
+    /// Opens the Touch Bar `evdev` device if present, or returns a dormant backend.
+    #[must_use]
+    pub fn open_or_dormant(config: EvdevConfig) -> Self {
+        match Self::open(config.clone()) {
+            Ok(backend) => backend,
+            Err(_) => Self::open_dormant(config),
+        }
+    }
+
+    /// Returns `true` if an `evdev` touch device is currently opened.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// Returns the opened `/dev/input/event*` path when active.
+    #[must_use]
+    pub fn device_path(&self) -> Option<&Path> {
+        self.active.as_ref().map(|a| a.device_path.as_path())
+    }
+
+    /// Returns the kernel device name when active.
+    #[must_use]
+    pub fn device_name(&self) -> Option<&str> {
+        self.active.as_ref().map(|a| a.device_name.as_str())
+    }
+
+    /// Returns the queried digitizer `ABS_MT_POSITION` axis bounds when active.
+    #[must_use]
+    pub fn bounds(&self) -> Option<AbsAxisBounds> {
+        self.active.as_ref().map(|a| a.mt.bounds)
+    }
+
+    /// Returns the effective touch-to-logical orientation applied to events when active.
+    #[must_use]
+    pub fn touch_orientation(&self) -> Option<Orientation> {
+        self.active.as_ref().map(|a| a.mt.touch_orientation)
+    }
+
+    /// Returns whether `EVIOCGRAB` is currently acquired on the input device.
+    #[must_use]
+    pub fn is_grabbed(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| a.grabbed)
+    }
+
+    /// Updates the display geometry used for touch un-rotation (e.g. if DRM probed after dormant start).
+    pub fn set_display_geometry(&mut self, geometry: DisplayGeometry) {
+        self.config.geometry = geometry;
+        if let Some(active) = self.active.as_mut() {
+            let touch_orientation =
+                infer_touch_orientation(active.mt.bounds, geometry, self.config.touch_orientation);
+            active.mt.geometry = geometry;
+            active.mt.touch_orientation = touch_orientation;
+        }
+    }
+
+    /// Releases `EVIOCGRAB` and closes the `evdev` file descriptor.
+    pub fn release_device(&mut self) {
+        self.active = None;
+    }
+
+    /// Re-discovers and re-opens the Touch Bar input device after sleep/hotplug.
+    pub fn reopen(&mut self) -> Result<()> {
+        self.release_device();
+        let active = Self::open_active(&self.config)?;
+        self.active = Some(active);
+        Ok(())
+    }
+
+    fn open_active(config: &EvdevConfig) -> Result<EvdevActive> {
         let candidates = match &config.device_path {
             Some(path) => vec![path.clone()],
             None => enumerate_event_devices(Path::new("/dev/input"))?,
@@ -395,7 +508,7 @@ impl EvdevTouchBackend {
             let has_mt = has_mt_abs_axes(raw_fd);
 
             if config.device_path.is_none()
-                && !matches_touchbar_input(&name, id.vendor, id.product, has_mt, &config)
+                && !matches_touchbar_input(&name, id.vendor, id.product, has_mt, config)
             {
                 continue;
             }
@@ -407,9 +520,8 @@ impl EvdevTouchBackend {
             if config.grab_exclusive {
                 grabbed = set_grab(raw_fd, true).is_ok();
             }
-            return Ok(Self {
+            return Ok(EvdevActive {
                 mt: MtStateMachine::with_orientation(bounds, config.geometry, touch_orientation),
-                config,
                 device_path: path,
                 device_name: name,
                 fd,
@@ -421,66 +533,41 @@ impl EvdevTouchBackend {
             "no matching Touch Bar evdev multitouch device found".into(),
         ))
     }
-
-    /// Returns the opened `/dev/input/event*` path.
-    #[must_use]
-    pub fn device_path(&self) -> &Path {
-        &self.device_path
-    }
-
-    /// Returns the kernel device name.
-    #[must_use]
-    pub fn device_name(&self) -> &str {
-        &self.device_name
-    }
-
-    /// Returns the queried digitizer `ABS_MT_POSITION` axis bounds.
-    #[must_use]
-    pub fn bounds(&self) -> AbsAxisBounds {
-        self.mt.bounds
-    }
-
-    /// Returns the effective touch-to-logical orientation applied to events.
-    #[must_use]
-    pub fn touch_orientation(&self) -> Orientation {
-        self.mt.touch_orientation
-    }
-
-    /// Returns whether `EVIOCGRAB` was acquired on the input device.
-    #[must_use]
-    pub fn is_grabbed(&self) -> bool {
-        self.grabbed
-    }
-
-    /// Re-discovers and re-opens the Touch Bar input device after sleep/hotplug.
-    pub fn reopen(&mut self) -> Result<()> {
-        let fresh = Self::open(self.config.clone())?;
-        let old = std::mem::replace(self, fresh);
-        drop(old);
-        Ok(())
-    }
-}
-
-impl Drop for EvdevTouchBackend {
-    fn drop(&mut self) {
-        if self.grabbed {
-            let _ = set_grab(self.fd.as_raw_fd(), false);
-        }
-    }
 }
 
 impl TouchInputBackend for EvdevTouchBackend {
+    fn is_active(&self) -> bool {
+        self.is_active()
+    }
+
+    fn release_device(&mut self) -> pleamar_dfr_hal::Result<()> {
+        self.release_device();
+        Ok(())
+    }
+
+    fn reopen(&mut self) -> pleamar_dfr_hal::Result<()> {
+        self.reopen().map_err(HalError::from)
+    }
+
+    fn set_display_geometry(&mut self, geometry: DisplayGeometry) {
+        self.set_display_geometry(geometry);
+    }
+
     fn poll_events(&mut self, out: &mut Vec<TouchEvent>) -> pleamar_dfr_hal::Result<usize> {
+        let Some(active) = self.active.as_mut() else {
+            return Ok(0);
+        };
         let start_len = out.len();
         let ev_size = std::mem::size_of::<RawInputEvent>();
         let mut buf = [0u8; 64 * std::mem::size_of::<RawInputEvent>()];
         let mut file = std::mem::ManuallyDrop::new(unsafe {
-            <File as std::os::fd::FromRawFd>::from_raw_fd(self.fd.as_raw_fd())
+            <File as std::os::fd::FromRawFd>::from_raw_fd(active.fd.as_raw_fd())
         });
 
         loop {
             match file.read(&mut buf) {
                 Ok(0) => {
+                    self.active = None;
                     return Err(HwError::Disconnected("evdev device reached EOF".into()).into());
                 }
                 Ok(n) => {
@@ -497,12 +584,18 @@ impl TouchInputBackend for EvdevTouchBackend {
                                 ev.type_, ev.code, ev.value
                             );
                         }
-                        self.mt.push_event(&ev, out);
+                        active.mt.push_event(&ev, out);
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(HwError::from(e).into()),
+                Err(e) => {
+                    let hw_err = HwError::from(e);
+                    if hw_err.is_recoverable_disconnect() {
+                        self.active = None;
+                    }
+                    return Err(hw_err.into());
+                }
             }
         }
 

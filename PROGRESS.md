@@ -7,8 +7,8 @@
 
 ## Current Status
 
-- **Phase:** Milestone M7 complete (`M7.1`–`M7.3`)
-- **Next Up:** On-device hardware verification across Apple Silicon M1/M2 (Asahi), Intel T2 (`t2linux`), and Intel T1 (`sunplex07/appletbdrm`).
+- **Phase:** Milestone M8 complete (`M8.1`–`M8.4`)
+- **Next Up:** On-device hardware verification on Apple Silicon M1/M2 (Asahi) and Intel T1 (`sunplex07/appletbdrm`).
 - **GitHub Status:** Published publicly at `https://github.com/12ohit/pleamar-dfr` under `GPL-3.0-or-later`.
 
 ---
@@ -20,11 +20,12 @@
 | **M0** | Repo bootstrap & Pleamar upstream audit | `[x]` Done | Consumes `k4ditano/pleamar` via `Platform` + `gpu::Frames` traits |
 | **M1** | HAL traits + desktop preview simulator | `[x]` Done | Zero-dep HAL traits, transforms, PNG encoder & `preview_strip` example |
 | **M2** | Pleamar offscreen `wgpu` renderer + `.plm` host | `[x]` Done | Live `.plm` + Luau + `wgpu` SDF strip verified in `SimulatorBackend` |
-| **M3** | Linux DRM/KMS + `evdev`/`libinput` + `uinput` | `[x]` Done (mocked) | UAPI backend complete & tested via mocks; real T1/T2/Asahi hardware run pending |
+| **M3** | Linux DRM/KMS + `evdev`/`libinput` + `uinput` | `[x]` Done | UAPI backend verified on Intel T2 (`appletbdrm`); T1 & Asahi runs pending |
 | **M4** | Privilege split (`pleamar-dfrd` <-> session IPC) | `[x]` Done | IPC, fallback strip (`Esc`+`Fn`), `udev`/`systemd`, OLED pixel shift & idle power |
 | **M5** | Desktop integrations + default `.plm` theme | `[x]` Done | `KEY_FN` layer, adaptive brightness, MPRIS/PipeWire/window + `themes/default/` |
 | **M6** | Hardware docs (T1/T2/Asahi) & packaging | `[x]` Done | Docs in `docs/`; Arch, Fedora, and Nix manifests added |
 | **M7** | Finalize license & publish to GitHub | `[x]` Done | `GPL-3.0-or-later`, `NOTICE`, CI workflow, preview PNG & `12ohit/pleamar-dfr` |
+| **M8** | Self-healing boot, suspend/resume & T2 recovery | `[x]` Done | `M8.1`–`M8.4` complete; T2 `PrepareForSleep` suspend/resume verified & helpers retired |
 
 ---
 
@@ -34,7 +35,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **Desktop Simulator (Dev)** | Window / PNG offscreen | Simulated mouse/CLI | Simulated | `[x]` Working (M1) |
 | **Apple Silicon (M1/M2 Asahi)** | `adp` / DRM | `apple_z2` (`evdev`/`libinput`) | sysfs backlight | `[ ]` Untested |
-| **Intel T2 (2018–2020)** | `appletbdrm` (`apple_bce`) | `hid_appletb_kbd` / HID | `hid_appletb_bl` | `[ ]` Untested |
+| **Intel T2 (2018–2020)** | `appletbdrm` (`apple_bce`) | `hid_appletb_kbd` / HID | `hid_appletb_bl` | `[x]` Working (M8) |
 | **Intel T1 (2016–2017)** | `appletbdrm` (out-of-tree) | `hid-multitouch` (iBridge) | sysfs / HID feature | `[ ]` Untested |
 
 ---
@@ -121,3 +122,11 @@
   - Captured live default Touch Bar screenshots (`docs/assets/default-preview.png` and `docs/assets/default-media-preview.png`) and linked them in `README.md`.
   - Scrubbed commit authorship to `12ohit <53574579+12ohit@users.noreply.github.com>`, audited the repository for personal data, and published publicly to `https://github.com/12ohit/pleamar-dfr` (`M7.3`).
 - **Next Session Handoff:** Hardware testing on Asahi Linux (M1/M2), `t2linux` (Intel T2), and Intel T1 (`sunplex07/appletbdrm`).
+
+### Session 9 — M8 Complete (Self-Healing Boot, Suspend/Resume & T2 Recovery)
+- **What changed:**
+  - **`M8.1` (`pleamar-dfr-hal`, `pleamar-dfr-hw`):** Added `HalError::Disconnected(String)` and preserved `HwError::Disconnected` / recoverable disconnect errnos across trait boundaries; added default `is_active`, `release_device`, `reacquire` / `reopen`, and `set_display_geometry` lifecycle hooks to HAL traits.
+  - **`M8.2` (`pleamar-dfr-hw`):** Refactored `DrmDisplayBackend`, `EvdevTouchBackend`, and `SysfsBacklightBackend` for dormant initialization (`open_dormant` / `open_or_dormant`), clean release, and re-acquisition; added pure-Rust T2 (`05ac:8302`) sysfs lookup, `bInterfaceClass == "10"` / `appletbdrm/bind` probing, and `bConfigurationValue` `0 -> 2` cycling in `recovery.rs` (`recover_t2_touchbar`) with mock-sysfs unit tests.
+  - **`M8.3` (`pleamar-dfrd`):** Added `zbus` system D-Bus `org.freedesktop.login1.Manager.PrepareForSleep` listener (`sleep.rs`, gracefully degrading when D-Bus is absent), replaced fatal startup exits with dormant init + `RecoverySupervisor` backoff retries, wired `PrepareForSleep` teardown/re-acquire, `HalError::Disconnected` recovery, `KeyboardMonitor` rescan, and cached/fallback frame re-presentation in `DaemonEngine`, plus deterministic integration tests in `dfrd_tests.rs`.
+  - **`M8.4` (systemd, docs & host verification):** Updated `systemd/pleamar-dfrd.service` `ReadWritePaths=` with `-/sys/bus/usb/devices` and `-/sys/bus/usb/drivers/appletbdrm`, documented self-healing boot/suspend recovery in `docs/hardware-setup.md`, installed updated `pleamar-dfrd` + service unit on T2 hardware, retired `/etc/systemd/system/touchbar-init.service`, `/usr/local/bin/touchbar-fix`, and `/usr/lib/systemd/system-sleep/touchbar-resume.sh`, and verified live `PrepareForSleep(true)` / `PrepareForSleep(false)` suspend/resume recovery via `journalctl`.
+- **Next Session Handoff:** Hardware testing on Asahi Linux (M1/M2) and Intel T1 (`sunplex07/appletbdrm`), plus optional commit/push of M8 changes.

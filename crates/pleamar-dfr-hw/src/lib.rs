@@ -25,7 +25,10 @@ pub use keyboard::{
     KeyboardActivity, KeyboardMonitor, KeyboardStateTracker, matches_keyboard_input,
     matches_pointer_input,
 };
-pub use recovery::{HardwareState, RecoveryAction, RecoveryConfig, RecoverySupervisor};
+pub use recovery::{
+    HardwareState, RecoveryAction, RecoveryConfig, RecoverySupervisor, T2RecoveryConfig,
+    T2RecoveryOutcome, recover_t2_touchbar,
+};
 pub use uinput::{UinputKeyEmitter, build_key_sequence, key_code_to_linux};
 
 use pleamar_dfr_hal::HalError;
@@ -94,7 +97,11 @@ impl std::error::Error for HwError {}
 
 impl From<HwError> for HalError {
     fn from(err: HwError) -> Self {
-        Self::Io(err.to_string())
+        match err {
+            HwError::Disconnected(msg) => Self::Disconnected(msg),
+            other if other.is_recoverable_disconnect() => Self::Disconnected(other.to_string()),
+            other => Self::Io(other.to_string()),
+        }
     }
 }
 

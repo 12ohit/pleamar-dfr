@@ -53,6 +53,16 @@ When no user session is active (e.g. TTY or GDM/SDDM/greetd login screen), `plea
 
 ---
 
+## 2.5. Self-Healing Boot & Suspend/Resume Recovery
+
+`pleamar-dfrd` includes built-in, pure-Rust hardware lifecycle management so external `touchbar-init` or `systemd-sleep` shell hooks are not needed:
+
+- **Dormant Cold-Boot Recovery (`RecoverySupervisor`):** If `/dev/dri/card*` (`appletbdrm` / `adp`), Touch Bar `evdev`, or `/sys/class/backlight/*` has not finished probing when `pleamar-dfrd` starts, the daemon stays running in a dormant state and retries with exponential backoff (`100ms` up to `2s`) until hardware attaches.
+- **Intel T2 (`05ac:8302`) USB & Driver Recovery:** During recovery, `pleamar-dfrd` inspects `/sys/bus/usb/devices/*` for `05ac:8302`, checks whether `appletbdrm` is bound to the `bInterfaceClass == "10"` display interface, attempts `/sys/bus/usb/drivers/appletbdrm/bind` if unbound in configuration `2`, and cycles `bConfigurationValue` `0 -> 2` when needed.
+- **D-Bus `PrepareForSleep` Handling:** `pleamar-dfrd` subscribes to `org.freedesktop.login1.Manager.PrepareForSleep(bool)` on the system D-Bus (gracefully degrading when D-Bus is absent, e.g. `--simulator`). Before sleep (`true`), it releases DRM master and `evdev` grabs cleanly; on wake (`false`) or mid-stream `HalError::Disconnected`, it runs recovery, re-attaches `KeyboardMonitor`, and re-presents the cached user frame (or fallback strip).
+
+---
+
 ## 3. OLED Burn-In & Power Options
 
 `pleamar-dfrd` enables OLED protections by default:
@@ -80,5 +90,5 @@ pleamar-dfr --check ~/.config/pleamar-dfr/touchbar.plm
 ### Common Issues
 - **`failed to open DRM Touch Bar`:** Check `dmesg | grep -iE 'appletbdrm|adp|bce|ibridge'`, ensure another compositor or `tiny-dfr` is not holding DRM master, and verify `/dev/dri/card*` exists.
 - **`failed to open /dev/uinput`:** Ensure the `uinput` kernel module is loaded (`sudo modprobe uinput`) and `99-pleamar-dfr.rules` is installed.
-- **Touch Bar stops updating after suspend/resume:** Check `journalctl -u pleamar-dfrd -b` for `ENODEV` / USB reconnect messages (common on T1/T2 iBridge/BCE links).
+- **Touch Bar stops updating after suspend/resume:** `pleamar-dfrd` automatically handles `PrepareForSleep` and `HalError::Disconnected` recovery; check `journalctl -u pleamar-dfrd -b` for `PrepareForSleep`, `t2 usb recovery`, or `reacquire` messages, and confirm no leftover external `touchbar-resume.sh` / `touchbar-init.service` scripts are stopping or conflicting with `pleamar-dfrd.service`.
 - **User session does not connect:** Verify `/run/pleamar-dfr/dfrd.sock` exists and check `journalctl --user -u pleamar-dfr -b`.

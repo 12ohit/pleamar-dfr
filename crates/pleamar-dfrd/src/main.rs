@@ -7,10 +7,11 @@ use pleamar_dfr_hal::{
 use pleamar_dfr_hw::backlight::BacklightConfig;
 use pleamar_dfr_hw::{
     DrmConfig, DrmDisplayBackend, EvdevConfig, EvdevTouchBackend, KeyboardMonitor, OledPowerConfig,
-    SysfsBacklightBackend, UinputKeyEmitter, discover_primary_backlight_dir,
+    RecoveryConfig, SysfsBacklightBackend, T2RecoveryConfig, UinputKeyEmitter,
+    discover_primary_backlight_dir,
 };
 use pleamar_dfr_ipc::resolve_socket_path;
-use pleamar_dfrd::{DaemonConfig, DaemonEngine};
+use pleamar_dfrd::{DaemonConfig, DaemonEngine, spawn_prepare_for_sleep_listener};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -54,6 +55,9 @@ fn main() {
         wake_on_pointer: true,
         min_adaptive_brightness: 0.25,
         primary_backlight_dir: None,
+        auto_discover_primary_backlight: false,
+        recovery: RecoveryConfig::default(),
+        t2_recovery: None,
         debug_touch: std::env::var_os("PLEAMAR_DFRD_DEBUG_TOUCH").is_some(),
     };
     let mut simulator_mode = false;
@@ -152,56 +156,53 @@ fn main() {
             keys: Box::new(SharedSimKeys(sim)),
         }
     } else {
-        let drm = DrmDisplayBackend::open(DrmConfig {
+        let drm = DrmDisplayBackend::open_or_dormant(DrmConfig {
             orientation_override: display_orientation,
             ..Default::default()
-        })
-        .unwrap_or_else(|e| {
-            eprintln!("pleamar-dfrd: failed to open DRM Touch Bar: {e}");
-            std::process::exit(1);
         });
         let geom = drm.geometry();
-        let mode = drm.mode_info();
-        println!(
-            "pleamar-dfrd · drm {} ({}) {}x{}@{}Hz -> logical {}x{} ({}°)",
-            mode.card_path.display(),
-            mode.driver_name,
-            mode.width,
-            mode.height,
-            mode.vrefresh,
-            geom.logical_width,
-            geom.logical_height,
-            geom.native_orientation.degrees(),
-        );
-        let evdev = EvdevTouchBackend::open(EvdevConfig {
+        if let Some(mode) = drm.mode_info() {
+            println!(
+                "pleamar-dfrd · drm {} ({}) {}x{}@{}Hz -> logical {}x{} ({}°)",
+                mode.card_path.display(),
+                mode.driver_name,
+                mode.width,
+                mode.height,
+                mode.vrefresh,
+                geom.logical_width,
+                geom.logical_height,
+                geom.native_orientation.degrees(),
+            );
+        } else {
+            println!("pleamar-dfrd · drm Touch Bar not ready yet; starting dormant recovery");
+        }
+        let evdev = EvdevTouchBackend::open_or_dormant(EvdevConfig {
             geometry: geom,
             touch_orientation,
             debug_events: cfg.debug_touch,
             ..Default::default()
-        })
-        .unwrap_or_else(|e| {
-            eprintln!("pleamar-dfrd: failed to open evdev touch input: {e}");
-            std::process::exit(1);
         });
-        let bounds = evdev.bounds();
-        println!(
-            "pleamar-dfrd · evdev {} ({:?}) x={}..={} y={}..={} rot={}° grab={}",
-            evdev.device_path().display(),
+        if let (Some(path), Some(name), Some(bounds), Some(rot)) = (
+            evdev.device_path(),
             evdev.device_name(),
-            bounds.min_x,
-            bounds.max_x,
-            bounds.min_y,
-            bounds.max_y,
-            evdev.touch_orientation().degrees(),
-            evdev.is_grabbed(),
-        );
-        let bl = match SysfsBacklightBackend::open(BacklightConfig::default()) {
-            Ok(b) => Some(Box::new(b) as Box<dyn BacklightBackend>),
-            Err(e) => {
-                eprintln!("pleamar-dfrd: warning: backlight unavailable ({e})");
-                None
-            }
-        };
+            evdev.bounds(),
+            evdev.touch_orientation(),
+        ) {
+            println!(
+                "pleamar-dfrd · evdev {} ({:?}) x={}..={} y={}..={} rot={}° grab={}",
+                path.display(),
+                name,
+                bounds.min_x,
+                bounds.max_x,
+                bounds.min_y,
+                bounds.max_y,
+                rot.degrees(),
+                evdev.is_grabbed(),
+            );
+        } else {
+            println!("pleamar-dfrd · evdev Touch Bar not ready yet; starting dormant recovery");
+        }
+        let bl = SysfsBacklightBackend::open_or_dormant(BacklightConfig::default());
         let uinput = UinputKeyEmitter::open().unwrap_or_else(|e| {
             eprintln!("pleamar-dfrd: failed to open /dev/uinput: {e}");
             std::process::exit(1);
@@ -209,13 +210,17 @@ fn main() {
         BackendBundle {
             display: Box::new(drm),
             touch: Box::new(evdev),
-            backlight: bl,
+            backlight: Some(Box::new(bl)),
             keys: Box::new(uinput),
         }
     };
 
-    if !simulator_mode && cfg.adaptive_brightness {
-        cfg.primary_backlight_dir = discover_primary_backlight_dir(&BacklightConfig::default());
+    if !simulator_mode {
+        cfg.t2_recovery = Some(T2RecoveryConfig::default());
+        if cfg.adaptive_brightness {
+            cfg.auto_discover_primary_backlight = true;
+            cfg.primary_backlight_dir = discover_primary_backlight_dir(&BacklightConfig::default());
+        }
     }
 
     let watch_pointer = cfg.wake_on_pointer;
@@ -230,11 +235,14 @@ fn main() {
         eprintln!("pleamar-dfrd: failed to start IPC daemon: {e}");
         std::process::exit(1);
     });
-    if !simulator_mode && let Ok(kbd) = KeyboardMonitor::open_with_options(watch_pointer) {
-        for (path, name) in kbd.devices() {
-            println!("pleamar-dfrd · input {} ({:?})", path.display(), name);
+    if !simulator_mode {
+        engine.set_sleep_receiver(spawn_prepare_for_sleep_listener());
+        if let Ok(kbd) = KeyboardMonitor::open_with_options(watch_pointer) {
+            for (path, name) in kbd.devices() {
+                println!("pleamar-dfrd · input {} ({:?})", path.display(), name);
+            }
+            engine.set_keyboard_monitor(kbd);
         }
-        engine.set_keyboard_monitor(kbd);
     }
 
     let stop = install_signal_handler();

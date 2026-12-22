@@ -4,12 +4,15 @@
 
 use crate::fallback::FallbackStrip;
 use pleamar_dfr_hal::{
-    BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, KeyEmitter, Orientation,
-    PixelFormat, PixelShiftConfig, PixelShiftManager, TouchEvent, TouchInputBackend, TouchPhase,
-    apply_pixel_shift, transform_frame,
+    BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyEmitter,
+    Orientation, PixelFormat, PixelShiftConfig, PixelShiftManager, TouchEvent, TouchInputBackend,
+    TouchPhase, apply_pixel_shift, transform_frame,
 };
+use pleamar_dfr_hw::backlight::BacklightConfig;
 use pleamar_dfr_hw::{
-    KeyboardMonitor, OledPowerConfig, OledPowerManager, OledPowerState, read_backlight_level,
+    HardwareState, KeyboardMonitor, OledPowerConfig, OledPowerManager, OledPowerState,
+    RecoveryAction, RecoveryConfig, RecoverySupervisor, T2RecoveryConfig, T2RecoveryOutcome,
+    discover_primary_backlight_dir, read_backlight_level, recover_t2_touchbar,
 };
 use pleamar_dfr_ipc::IpcError;
 use pleamar_dfr_ipc::protocol::{ClientMessage, DaemonMessage, FrameAccumulator, PROTOCOL_VERSION};
@@ -19,6 +22,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// Runtime configuration for [`DaemonEngine`].
@@ -44,6 +48,12 @@ pub struct DaemonConfig {
     pub min_adaptive_brightness: f32,
     /// Optional primary laptop display sysfs backlight directory for adaptive brightness.
     pub primary_backlight_dir: Option<PathBuf>,
+    /// Re-discover primary display backlight during recovery when `primary_backlight_dir` is `None`.
+    pub auto_discover_primary_backlight: bool,
+    /// Exponential backoff settings for hardware recovery and dormant boot retries.
+    pub recovery: RecoveryConfig,
+    /// Optional pure-Rust Intel T2 (`05ac:8302`) USB / `appletbdrm` recovery config.
+    pub t2_recovery: Option<T2RecoveryConfig>,
     /// Log touch events received from HAL and forwarded to clients / fallback.
     pub debug_touch: bool,
 }
@@ -61,6 +71,9 @@ impl Default for DaemonConfig {
             wake_on_pointer: true,
             min_adaptive_brightness: 0.25,
             primary_backlight_dir: None,
+            auto_discover_primary_backlight: false,
+            recovery: RecoveryConfig::default(),
+            t2_recovery: None,
             debug_touch: false,
         }
     }
@@ -79,6 +92,8 @@ pub struct DaemonEngine {
     fallback: FallbackStrip,
     pixel_shift: PixelShiftManager,
     oled_power: OledPowerManager,
+    recovery: RecoverySupervisor,
+    sleep_rx: Option<mpsc::Receiver<bool>>,
     cached_phys_frame: Option<Vec<u8>>,
     shifted_scratch: Vec<u8>,
     fallback_phys_scratch: Vec<u8>,
@@ -87,7 +102,9 @@ pub struct DaemonEngine {
     keyboard: Option<KeyboardMonitor>,
     last_keyboard_rescan: Instant,
     last_adaptive_check: Instant,
+    last_backlight_reopen: Instant,
     last_primary_level: Option<f32>,
+    force_usb_cycle_next: bool,
 }
 
 struct ClientConn {
@@ -122,10 +139,18 @@ impl DaemonEngine {
         let geometry = display.geometry();
         let now = Instant::now();
         let phys_len = geometry.physical_byte_len();
+        let backends_ready = display.is_active() && touch.is_active();
+        let recovery = if backends_ready {
+            RecoverySupervisor::new(config.recovery.clone())
+        } else {
+            RecoverySupervisor::new_recovering(config.recovery.clone(), now)
+        };
         let mut engine = Self {
             fallback: FallbackStrip::new(geometry.logical_width, geometry.logical_height),
             pixel_shift: PixelShiftManager::new(config.pixel_shift.clone(), now),
             oled_power: OledPowerManager::new(config.oled_power.clone(), now),
+            recovery,
+            sleep_rx: None,
             config,
             geometry,
             display,
@@ -142,11 +167,12 @@ impl DaemonEngine {
             keyboard: None,
             last_keyboard_rescan: now,
             last_adaptive_check: now,
+            last_backlight_reopen: now,
             last_primary_level: None,
+            force_usb_cycle_next: false,
         };
-        if let Some(bl) = engine.backlight.as_deref_mut() {
-            let _ = bl.set_blanked(false);
-            let _ = bl.set_brightness(engine.config.oled_power.active_brightness);
+        if backends_ready {
+            engine.sync_backlight_after_attach(now);
         }
         engine.render_fallback();
         Ok(engine)
@@ -155,6 +181,34 @@ impl DaemonEngine {
     /// Attaches a non-blocking read-only [`KeyboardMonitor`] for `Fn` layer and wake events.
     pub fn set_keyboard_monitor(&mut self, keyboard: KeyboardMonitor) {
         self.keyboard = Some(keyboard);
+    }
+
+    /// Attaches a receiver of `org.freedesktop.login1.Manager.PrepareForSleep` transitions.
+    pub fn set_sleep_receiver(&mut self, rx: mpsc::Receiver<bool>) {
+        self.sleep_rx = Some(rx);
+    }
+
+    /// Returns the current [`HardwareState`] tracked by the recovery supervisor.
+    #[must_use]
+    pub fn hardware_state(&self) -> HardwareState {
+        self.recovery.state()
+    }
+
+    /// Handles a system sleep (`sleeping = true`) or resume (`sleeping = false`) transition.
+    pub fn on_prepare_for_sleep(&mut self, sleeping: bool, now: Instant) {
+        if sleeping {
+            println!("pleamar-dfrd · PrepareForSleep(true): releasing Touch Bar handles");
+            self.recovery.on_prepare_for_sleep(true, now);
+            self.suppressed_touch_slots.clear();
+            let _ = self.display.release_device();
+            let _ = self.touch.release_device();
+        } else {
+            println!("pleamar-dfrd · PrepareForSleep(false): recovering Touch Bar handles");
+            self.force_usb_cycle_next = false;
+            if self.recovery.on_prepare_for_sleep(false, now) == RecoveryAction::ReacquireNow {
+                self.attempt_recovery(now);
+            }
+        }
     }
 
     /// Returns the bound Unix socket path.
@@ -185,17 +239,172 @@ impl DaemonEngine {
 
     /// Executes a single non-blocking poll/dispatch tick (ideal for deterministic tests).
     pub fn step(&mut self, now: Instant) {
+        self.poll_sleep_events(now);
         self.accept_clients();
+        if self.recovery.poll_recovery(now) == RecoveryAction::ReacquireNow {
+            self.attempt_recovery(now);
+        }
+        self.poll_client_messages(now);
+
+        if self.recovery.state() != HardwareState::Healthy {
+            return;
+        }
+
         self.poll_keyboard(now);
         self.poll_touch(now);
-        self.poll_client_messages(now);
+        if self.recovery.state() != HardwareState::Healthy {
+            return;
+        }
+
+        self.poll_dormant_backlight(now);
         self.poll_adaptive_brightness(now);
 
         if self.pixel_shift.tick(now).is_some() {
             self.re_present_cached();
         }
-        if let Some(bl) = self.backlight.as_deref_mut() {
+        if let Some(bl) = self.backlight.as_deref_mut()
+            && bl.is_active()
+        {
             let _ = self.oled_power.tick(now, bl);
+        }
+    }
+
+    fn poll_sleep_events(&mut self, now: Instant) {
+        let mut transitions = Vec::new();
+        if let Some(rx) = self.sleep_rx.as_ref() {
+            while let Ok(sleeping) = rx.try_recv() {
+                transitions.push(sleeping);
+            }
+        }
+        for sleeping in transitions {
+            self.on_prepare_for_sleep(sleeping, now);
+        }
+    }
+
+    fn poll_dormant_backlight(&mut self, now: Instant) {
+        let Some(bl) = self.backlight.as_deref_mut() else {
+            return;
+        };
+        if bl.is_active()
+            || now.saturating_duration_since(self.last_backlight_reopen) < Duration::from_secs(1)
+        {
+            return;
+        }
+        self.last_backlight_reopen = now;
+        if bl.reopen().is_ok() {
+            println!("pleamar-dfrd · backlight node attached");
+            self.sync_backlight_after_attach(now);
+        }
+    }
+
+    fn handle_hardware_disconnect(&mut self, now: Instant) {
+        let err = HalError::Disconnected("Touch Bar device disconnected".into());
+        let action = self.recovery.on_hal_error(&err, now);
+        self.suppressed_touch_slots.clear();
+        let _ = self.display.release_device();
+        let _ = self.touch.release_device();
+        if action == RecoveryAction::ReacquireNow {
+            self.attempt_recovery(now);
+        }
+    }
+
+    fn attempt_recovery(&mut self, now: Instant) {
+        if let Some(t2_cfg) = self.config.t2_recovery.as_ref()
+            && (!self.display.is_active() || !self.touch.is_active())
+        {
+            match recover_t2_touchbar(t2_cfg, self.force_usb_cycle_next) {
+                Ok(T2RecoveryOutcome::Recovered {
+                    device_name,
+                    previous_config,
+                    cycled_config,
+                    bound_driver,
+                }) => {
+                    println!(
+                        "pleamar-dfrd · t2 usb recovery {device_name} (prev_cfg={previous_config:?}, cycled={cycled_config}, bound={bound_driver})"
+                    );
+                }
+                Ok(T2RecoveryOutcome::NotPresent | T2RecoveryOutcome::AlreadyBound { .. }) => {}
+                Err(err) => {
+                    eprintln!("pleamar-dfrd: t2 usb recovery failed: {err}");
+                }
+            }
+        }
+
+        if !self.display.is_active()
+            && let Err(err) = self.display.reacquire()
+        {
+            eprintln!("pleamar-dfrd: DRM reacquire pending ({err})");
+            self.force_usb_cycle_next = true;
+            let _ = self.recovery.mark_attempt_failed(now);
+            return;
+        }
+
+        let new_geom = self.display.geometry();
+        if new_geom != self.geometry {
+            self.geometry = new_geom;
+            self.fallback = FallbackStrip::new(new_geom.logical_width, new_geom.logical_height);
+            let phys_len = new_geom.physical_byte_len();
+            self.shifted_scratch.resize(phys_len, 0);
+            self.fallback_phys_scratch.resize(phys_len, 0);
+            self.touch.set_display_geometry(new_geom);
+            self.cached_phys_frame = None;
+            self.client = None;
+        }
+
+        if !self.touch.is_active()
+            && let Err(err) = self.touch.reopen()
+        {
+            eprintln!("pleamar-dfrd: evdev reopen pending ({err})");
+            self.force_usb_cycle_next = true;
+            let _ = self.recovery.mark_attempt_failed(now);
+            return;
+        }
+
+        if let Some(bl) = self.backlight.as_deref_mut() {
+            let _ = bl.reopen();
+        }
+        if self.config.auto_discover_primary_backlight
+            && self.config.primary_backlight_dir.is_none()
+        {
+            self.config.primary_backlight_dir =
+                discover_primary_backlight_dir(&BacklightConfig::default());
+        }
+        if let Some(kbd) = self.keyboard.as_mut() {
+            for (path, name) in kbd.rescan() {
+                println!("pleamar-dfrd · input {} ({:?})", path.display(), name);
+            }
+            if let Some(conn) = self.client.as_mut()
+                && DaemonMessage::FnState(kbd.is_fn_held())
+                    .write_to(&mut conn.stream)
+                    .is_err()
+            {
+                self.client = None;
+            }
+        }
+
+        self.recovery.mark_recovered();
+        self.force_usb_cycle_next = false;
+        self.sync_backlight_after_attach(now);
+        if self.cached_phys_frame.is_some() {
+            self.re_present_cached();
+        } else {
+            self.render_fallback();
+        }
+        println!(
+            "pleamar-dfrd · Touch Bar hardware active ({}x{}, {}°)",
+            self.geometry.logical_width,
+            self.geometry.logical_height,
+            self.geometry.native_orientation.degrees(),
+        );
+    }
+
+    fn sync_backlight_after_attach(&mut self, now: Instant) {
+        if let Some(bl) = self.backlight.as_deref_mut()
+            && bl.is_active()
+        {
+            let _ = bl.set_blanked(false);
+            let _ = self.oled_power.note_activity(now, bl);
+            let _ = bl.set_brightness(self.config.oled_power.active_brightness);
         }
     }
 
@@ -239,13 +448,19 @@ impl DaemonEngine {
         if !self.config.adaptive_brightness {
             return;
         }
-        let Some(dir) = self.config.primary_backlight_dir.as_deref() else {
-            return;
-        };
         if now.saturating_duration_since(self.last_adaptive_check) < Duration::from_millis(500) {
             return;
         }
         self.last_adaptive_check = now;
+        if self.config.primary_backlight_dir.is_none()
+            && self.config.auto_discover_primary_backlight
+        {
+            self.config.primary_backlight_dir =
+                discover_primary_backlight_dir(&BacklightConfig::default());
+        }
+        let Some(dir) = self.config.primary_backlight_dir.as_deref() else {
+            return;
+        };
         let Some(primary) = read_backlight_level(dir) else {
             return;
         };
@@ -314,6 +529,9 @@ impl DaemonEngine {
         self.touch_buf.clear();
         if let Err(err) = self.touch.poll_events(&mut self.touch_buf) {
             eprintln!("pleamar-dfrd: touch poll error: {err}");
+            if matches!(err, HalError::Disconnected(_)) {
+                self.handle_hardware_disconnect(now);
+            }
             return;
         }
         if self.touch_buf.is_empty() {
@@ -321,7 +539,9 @@ impl DaemonEngine {
         }
 
         let was_blanked = self.oled_power.state() == OledPowerState::Blanked;
-        if let Some(bl) = self.backlight.as_deref_mut() {
+        if let Some(bl) = self.backlight.as_deref_mut()
+            && bl.is_active()
+        {
             let _ = self.oled_power.note_activity(now, bl);
         }
 
@@ -491,6 +711,9 @@ impl DaemonEngine {
     }
 
     fn present_cached_with_dirty(&mut self, dirty_rect: Option<[u32; 4]>) {
+        if self.recovery.state() != HardwareState::Healthy {
+            return;
+        }
         let Some(src) = self.cached_phys_frame.as_ref() else {
             return;
         };
@@ -504,14 +727,23 @@ impl DaemonEngine {
             } else {
                 None
             };
-            let _ = self.display.present_frame(FrameSlice {
+            match self.display.present_frame(FrameSlice {
                 width: pw,
                 height: ph,
                 format: self.geometry.pixel_format,
                 data: &self.shifted_scratch,
                 dirty_rect: effective_dirty,
-            });
-            let _ = self.display.flush();
+            }) {
+                Ok(()) => {
+                    let _ = self.display.flush();
+                }
+                Err(err) => {
+                    eprintln!("pleamar-dfrd: display present error: {err}");
+                    if matches!(err, HalError::Disconnected(_)) {
+                        self.handle_hardware_disconnect(Instant::now());
+                    }
+                }
+            }
         }
     }
 

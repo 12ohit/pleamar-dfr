@@ -112,26 +112,83 @@ pub fn discover_backlight_dir(config: &BacklightConfig) -> Result<PathBuf> {
     )))
 }
 
-/// Linux `sysfs` backlight backend (`/sys/class/backlight/<dev>`).
 #[derive(Debug, Clone)]
-pub struct SysfsBacklightBackend {
-    config: BacklightConfig,
+struct SysfsBacklightActive {
     device_dir: PathBuf,
     max_brightness: u32,
     has_bl_power: bool,
     last_nonzero_brightness: f32,
 }
 
+/// Linux `sysfs` backlight backend (`/sys/class/backlight/<dev>`).
+#[derive(Debug, Clone)]
+pub struct SysfsBacklightBackend {
+    config: BacklightConfig,
+    active: Option<SysfsBacklightActive>,
+}
+
 impl SysfsBacklightBackend {
     /// Discovers and opens a Touch Bar sysfs backlight control directory.
     pub fn open(config: BacklightConfig) -> Result<Self> {
-        let device_dir = discover_backlight_dir(&config)?;
+        let active = Self::open_active(&config)?;
+        Ok(Self {
+            config,
+            active: Some(active),
+        })
+    }
+
+    /// Creates a dormant [`SysfsBacklightBackend`] when the backlight sysfs node
+    /// has not probed yet; call [`Self::reopen`] later.
+    #[must_use]
+    pub fn open_dormant(config: BacklightConfig) -> Self {
+        Self {
+            config,
+            active: None,
+        }
+    }
+
+    /// Opens the Touch Bar backlight node if present, or returns a dormant backend.
+    #[must_use]
+    pub fn open_or_dormant(config: BacklightConfig) -> Self {
+        match Self::open(config.clone()) {
+            Ok(backend) => backend,
+            Err(_) => Self::open_dormant(config),
+        }
+    }
+
+    /// Returns `true` if a sysfs backlight directory is currently attached.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// Returns the resolved sysfs backlight directory when active.
+    #[must_use]
+    pub fn device_dir(&self) -> Option<&Path> {
+        self.active.as_ref().map(|a| a.device_dir.as_path())
+    }
+
+    /// Returns the raw hardware `max_brightness` when active.
+    #[must_use]
+    pub fn max_brightness(&self) -> Option<u32> {
+        self.active.as_ref().map(|a| a.max_brightness)
+    }
+
+    /// Re-discovers and re-reads sysfs backlight limits after resume/hotplug.
+    pub fn reopen(&mut self) -> Result<()> {
+        self.active = None;
+        let active = Self::open_active(&self.config)?;
+        self.active = Some(active);
+        Ok(())
+    }
+
+    fn open_active(config: &BacklightConfig) -> Result<SysfsBacklightActive> {
+        let device_dir = discover_backlight_dir(config)?;
         let max_brightness = read_sysfs_u32(&device_dir.join("max_brightness"))?.max(1);
         let has_bl_power = device_dir.join("bl_power").exists();
         let current = read_sysfs_u32(&device_dir.join("brightness")).unwrap_or(max_brightness);
         let norm = (current as f32 / max_brightness as f32).clamp(0.0, 1.0);
-        Ok(Self {
-            config,
+        Ok(SysfsBacklightActive {
             device_dir,
             max_brightness,
             has_bl_power,
@@ -139,29 +196,31 @@ impl SysfsBacklightBackend {
         })
     }
 
-    /// Returns the resolved sysfs backlight directory.
-    #[must_use]
-    pub fn device_dir(&self) -> &Path {
-        &self.device_dir
-    }
-
-    /// Returns the raw hardware `max_brightness`.
-    #[must_use]
-    pub fn max_brightness(&self) -> u32 {
-        self.max_brightness
-    }
-
-    /// Re-discovers and re-reads sysfs backlight limits after resume/hotplug.
-    pub fn reopen(&mut self) -> Result<()> {
-        *self = Self::open(self.config.clone())?;
-        Ok(())
+    fn map_sysfs_err(&mut self, err: HwError) -> HalError {
+        if err.is_recoverable_disconnect() {
+            self.active = None;
+        }
+        err.into()
     }
 }
 
 impl BacklightBackend for SysfsBacklightBackend {
+    fn is_active(&self) -> bool {
+        self.is_active()
+    }
+
+    fn reopen(&mut self) -> pleamar_dfr_hal::Result<()> {
+        self.reopen().map_err(HalError::from)
+    }
+
     fn brightness(&self) -> pleamar_dfr_hal::Result<f32> {
-        let raw = read_sysfs_u32(&self.device_dir.join("brightness"))?;
-        Ok((raw as f32 / self.max_brightness as f32).clamp(0.0, 1.0))
+        let Some(active) = self.active.as_ref() else {
+            return Err(HalError::Disconnected(
+                "backlight device is not attached".into(),
+            ));
+        };
+        let raw = read_sysfs_u32(&active.device_dir.join("brightness"))?;
+        Ok((raw as f32 / active.max_brightness as f32).clamp(0.0, 1.0))
     }
 
     fn set_brightness(&mut self, level: f32) -> pleamar_dfr_hal::Result<()> {
@@ -170,58 +229,96 @@ impl BacklightBackend for SysfsBacklightBackend {
                 "brightness {level} must be within 0.0..=1.0"
             )));
         }
+        let Some(active) = self.active.as_mut() else {
+            return Err(HalError::Disconnected(
+                "backlight device is not attached".into(),
+            ));
+        };
         if level > 0.01 {
-            self.last_nonzero_brightness = level;
+            active.last_nonzero_brightness = level;
         }
         let raw = if level <= 0.01 {
             0
         } else {
-            ((level * self.max_brightness as f32).round() as u32).clamp(1, self.max_brightness)
+            ((level * active.max_brightness as f32).round() as u32).clamp(1, active.max_brightness)
         };
-        write_sysfs_u32(&self.device_dir.join("brightness"), raw)?;
+        let path = active.device_dir.join("brightness");
+        if let Err(err) = write_sysfs_u32(&path, raw) {
+            return Err(self.map_sysfs_err(err));
+        }
         Ok(())
     }
 
     fn steps(&self) -> Option<u32> {
-        Some(self.max_brightness)
+        self.active.as_ref().map(|a| a.max_brightness)
     }
 
     fn is_blanked(&self) -> pleamar_dfr_hal::Result<bool> {
-        if self.has_bl_power {
-            let power = read_sysfs_u32(&self.device_dir.join("bl_power"))?;
+        let Some(active) = self.active.as_ref() else {
+            return Err(HalError::Disconnected(
+                "backlight device is not attached".into(),
+            ));
+        };
+        if active.has_bl_power {
+            let power = read_sysfs_u32(&active.device_dir.join("bl_power"))?;
             Ok(power != FB_BLANK_UNBLANK)
         } else {
-            Ok(read_sysfs_u32(&self.device_dir.join("brightness"))? == 0)
+            Ok(read_sysfs_u32(&active.device_dir.join("brightness"))? == 0)
         }
     }
 
     fn set_blanked(&mut self, blanked: bool) -> pleamar_dfr_hal::Result<()> {
-        if self.has_bl_power {
+        let Some(active) = self.active.as_ref() else {
+            return Err(HalError::Disconnected(
+                "backlight device is not attached".into(),
+            ));
+        };
+        let device_dir = active.device_dir.clone();
+        let has_bl_power = active.has_bl_power;
+        let last_nonzero = active.last_nonzero_brightness;
+
+        if has_bl_power {
             let val = if blanked {
                 FB_BLANK_POWERDOWN
             } else {
                 FB_BLANK_UNBLANK
             };
-            write_sysfs_u32(&self.device_dir.join("bl_power"), val)?;
+            if let Err(err) = write_sysfs_u32(&device_dir.join("bl_power"), val) {
+                return Err(self.map_sysfs_err(err));
+            }
         }
         if blanked {
-            write_sysfs_u32(&self.device_dir.join("brightness"), 0)?;
+            if let Err(err) = write_sysfs_u32(&device_dir.join("brightness"), 0) {
+                return Err(self.map_sysfs_err(err));
+            }
         } else if self.brightness()? == 0.0 {
-            self.set_brightness(self.last_nonzero_brightness)?;
+            self.set_brightness(last_nonzero)?;
         }
         Ok(())
     }
 }
 
 fn read_sysfs_u32(path: &Path) -> Result<u32> {
-    let text = std::fs::read_to_string(path)?;
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            HwError::Disconnected(format!("sysfs node vanished: {}", path.display()))
+        } else {
+            HwError::from(e)
+        }
+    })?;
     text.trim()
         .parse::<u32>()
         .map_err(|e| HwError::DeviceNotFound(format!("invalid integer in {}: {e}", path.display())))
 }
 
 fn write_sysfs_u32(path: &Path, val: u32) -> Result<()> {
-    std::fs::write(path, format!("{val}\n"))?;
+    std::fs::write(path, format!("{val}\n")).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            HwError::Disconnected(format!("sysfs node vanished: {}", path.display()))
+        } else {
+            HwError::from(e)
+        }
+    })?;
     Ok(())
 }
 
