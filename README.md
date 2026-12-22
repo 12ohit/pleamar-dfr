@@ -1,10 +1,28 @@
 # pleamar-dfr
 
-A Rust-based, declarative MacBook Touch Bar customizer for Linux (Intel T1, Intel T2, and Apple Silicon M1/M2) powered by [Pleamar](https://github.com/k4ditano/pleamar) (`.plm` scene language, Luau logic, spring physics animations, and `wgpu` SDF rendering) via direct DRM/KMS scanout.
+A Rust-based, deeply customizable MacBook Touch Bar runtime for Linux (Intel T1, Intel T2, and Apple Silicon M1/M2) powered by [Pleamar](https://github.com/k4ditano/pleamar) (`.plm` scene language, Luau logic, spring physics, and `wgpu` SDF rendering) over direct DRM/KMS scanout.
 
-> **Status:** Milestones `M0`–`M7` complete, licensed under **GPL-3.0-or-later**. Hardware testing on Apple Silicon M1/M2, Intel T2, and Intel T1 machines is tracked in [PROGRESS.md](PROGRESS.md).
+Most Touch Bar tools limit you to a static row of predefined keys. Because `pleamar-dfr` embeds the full **Pleamar** engine, your Touch Bar is a live, GPU-rendered declarative scene with endless room for customization—from a minimal `Esc + F1–F12` strip to multi-layer dashboards, reactive animations, custom shaders, and app-aware controls.
+
+> **Status:** Milestones `M0`–`M8` complete, licensed under **GPL-3.0-or-later**. Hardware testing on Apple Silicon M1/M2, Intel T2, and Intel T1 machines is tracked in [PROGRESS.md](PROGRESS.md).
 
 ![Default Touch Bar Layout (Esc + F1–F12)](docs/assets/default-preview.png)
+
+## Limitless Touch Bar Customization
+
+Your layout lives in `~/.config/pleamar-dfr/touchbar.plm` (with optional `touchbar.luau` logic) and **hot-reloads live** on every save—no daemon restart required:
+
+- **Full Declarative Scene Language (`.plm`):** Design pixel-precise Touch Bar layouts from scratch using Pleamar's shapes, SVG `figure`s, gradients, typography, touch zones, and custom **WGSL shaders** or **particles**—no fixed grid or rigid widget templates.
+- **Smooth Spring Physics & Gestures:** Every motion, press, and transition runs on Pleamar's renderer thread with spring physics (`~calm`, custom springs) and direct touch gestures (`press`, `drag`), keeping feedback fluid even under load.
+- **Luau Logic & Live Desktop Awareness:** Pair your scene with `touchbar.luau` to subscribe to **MPRIS media**, **PipeWire audio**, **brightness**, **battery**, **clock**, **network**, **Bluetooth**, and **active window** context—or run your own scripts—then drive reactive visuals and emit real keyboard shortcuts via `/dev/uinput` (`dfr_action`) or switch layers on hardware `Fn` (`fn_held`).
+- **AI-Friendly Out of the Box:** Run `pleamar-dfr --install-skill` to teach your AI coding agent the `.plm` language, Touch Bar dimensions, and simulator workflow so you can describe and iterate on custom Touch Bar setups effortlessly.
+
+Start customizing from the built-in theme:
+```bash
+mkdir -p ~/.config/pleamar-dfr
+cp /usr/share/pleamar-dfr/themes/default/* ~/.config/pleamar-dfr/
+```
+See [docs/authoring-plm.md](docs/authoring-plm.md) or run `pleamar-dfr --docs` to explore everything you can build.
 
 ## Architecture Overview
 
