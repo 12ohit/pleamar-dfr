@@ -30,7 +30,6 @@ sudo install -Dm644 systemd/pleamar-dfrd.service /usr/lib/systemd/system/pleamar
 sudo install -Dm644 systemd/pleamar-dfr.service /usr/lib/systemd/user/pleamar-dfr.service
 sudo install -Dm644 themes/default/touchbar.plm /usr/share/pleamar-dfr/themes/default/touchbar.plm
 sudo install -Dm644 themes/default/touchbar.luau /usr/share/pleamar-dfr/themes/default/touchbar.luau
-sudo install -Dm644 skill/SKILL.md /usr/share/pleamar-dfr/skill/SKILL.md
 ```
 
 Enable the services:
