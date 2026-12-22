@@ -38,7 +38,6 @@ fn print_help() {
 /// 2. `$PLEAMAR_DFR_SCENE`
 /// 3. `$XDG_CONFIG_HOME/pleamar-dfr/touchbar.plm` (or `~/.config/pleamar-dfr/touchbar.plm`)
 /// 4. `/usr/share/pleamar-dfr/themes/default/touchbar.plm`
-/// 5. `./themes/default/touchbar.plm`
 #[must_use]
 pub fn resolve_scene_path(explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = explicit {
@@ -61,13 +60,9 @@ pub fn resolve_scene_path(explicit: Option<&Path>) -> Option<PathBuf> {
             return Some(user_scene);
         }
     }
-    for system_candidate in [
-        Path::new("/usr/share/pleamar-dfr/themes/default/touchbar.plm"),
-        Path::new("themes/default/touchbar.plm"),
-    ] {
-        if system_candidate.is_file() {
-            return Some(system_candidate.to_path_buf());
-        }
+    let system_default = Path::new("/usr/share/pleamar-dfr/themes/default/touchbar.plm");
+    if system_default.is_file() {
+        return Some(system_default.to_path_buf());
     }
     None
 }
