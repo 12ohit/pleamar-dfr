@@ -1,6 +1,6 @@
 ---
 name: pleamar-dfr
-description: Customize, validate, and debug MacBook Touch Bar layouts on Linux with pleamar-dfr — authoring ~/.config/pleamar-dfr/touchbar.plm and touchbar.luau using Pleamar's .plm scene language and Luau logic, dfr_action key emission, fn_held layer switching, OLED/touch-first design, pleamar-dfrd --simulator previews, and troubleshooting the Touch Bar daemons.
+description: Customize, validate, and debug MacBook Touch Bar layouts on Linux with pleamar-dfr — authoring ~/.config/pleamar-dfr/touchbar.plm and touchbar.luau, dfr_action key emission, fn_held layer switching, OLED/touch-first design, pleamar-dfrd --simulator previews, and troubleshooting the Touch Bar daemons. ONLY for MacBook Touch Bar scenes; do NOT use for Wayland desktop shells, bars, widgets, apps, or pleamar-wm under ~/.config/pleamar/ (use the pleamar skill for those).
 ---
 <!-- pleamar-dfr skill {VERSION}. Written by `pleamar-dfr --install-skill` and rewritten when pleamar-dfr updates: put your own notes in another skill. -->
 
@@ -11,13 +11,13 @@ description: Customize, validate, and debug MacBook Touch Bar layouts on Linux w
 - A `.plm` file is the **scene**: what is drawn and how it animates. Everything declared there is run by the renderer (springs, rules, hit zones, gestures), so touch feedback stays smooth even if logic stalls.
 - An optional adjacent `.luau` file is the **logic**: it subscribes to system services, handles events, and updates `fact` / `text` / `model` values — it never draws or animates properties directly.
 - **It is not QML.** Do not carry over QtQuick names, properties, or idioms (no `Rectangle`, no `anchors.fill`, no `Behavior`, no JavaScript).
-- **It is not a Wayland desktop shell.** Do not put Touch Bar scenes in `~/.config/pleamar/shells/` or use `layer-shell` anchors.
+- **Scope — Touch Bar only (not desktop `pleamar` shells):** If the task targets `~/.config/pleamar/`, `pleamar-wm`, or a Wayland desktop shell/bar/widget/app (`surface { anchor: ... }`, `pleamar --scene`, etc.), **stop using this skill** and use the `pleamar` skill instead. Never put Touch Bar scenes in `~/.config/pleamar/shells/` or use `layer-shell` anchors, and if both skills are loaded in the same session, never apply Touch Bar rules (`2170x60`/`2008x64`, `#000000` OLED canvas, no `.hovered`, `dfr_action`, `fn_held`, `pleamar-dfr --check`) to desktop shells.
 
 ## The rule that matters
 
 **Never guess a `.plm` keyword or property. Check it.**
 
-`pleamar-dfr` bundles the full `.plm` compiler vocabulary and language reference inside its own binary (you do **not** need a separate `pleamar` CLI installed):
+For Touch Bar scenes, `pleamar-dfr` bundles its embedded `.plm` compiler vocabulary and language reference inside its own binary (you do **not** need a separate `pleamar` CLI installed; for desktop `pleamar` shells, always use `pleamar --grammar`, `pleamar --check`, and `pleamar --docs` instead):
 
 ```sh
 pleamar-dfr --grammar                                   # every word & property accepted by the .plm compiler
