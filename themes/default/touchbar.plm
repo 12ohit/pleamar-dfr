@@ -32,6 +32,7 @@ scene TouchBar {
     prop mute_pulse = 0 ~calm
 
     event fn_tap ->
+    event fn_release ->
 
     // True OLED black background
     box { from: 0, 0; size: 2170, 60; color: bg }
@@ -219,6 +220,7 @@ scene TouchBar {
             text "F{k + 1}" { at: 255 + k * 166, 30; anchor: center; size: 16; weight: 600; color: ink }
             zone box fn_key.$k { at: 255 + k * 166, 30; size: 162, 64; corner: 0; label: "Function key"; role: button }
             on press fn_key.$k { emit fn_tap(k + 1) }
+            on release fn_key.$k { emit fn_release(k + 1) }
         }
     }
 }
