@@ -120,7 +120,7 @@ permissions {
 Then subscribe in `touchbar.luau`:
 - `sys.watch("audio", fn)` & `sys.call("audio.volume", v)` / `sys.call("audio.step", ±0.05)` / `sys.call("audio.mute")`
 - `sys.watch("media", fn)` & `sys.call("media.play_pause")` / `media.previous` / `media.next` / `media.seek(secs)`
-- `sys.watch("brightness", fn)` & `sys.call("brightness.level", v)`
+- `sys.watch("brightness", fn)` & `sys.call("brightness.level", v)` — **primary laptop display** brightness (the **Touch Bar OLED backlight** is managed separately in hardware by `pleamar-dfrd` for idle dim/blank and adaptive brightness)
 - `sys.watch("battery", fn)`, `sys.watch("clock", fn)`, `sys.watch("network", fn)`, `sys.watch("bluetooth", fn)`
 - `sys.watch("window", fn)` (`{ title, class, monitor, fullscreen, maximized }`)
 

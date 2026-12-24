@@ -136,7 +136,8 @@ pub trait TouchInputBackend: Send {
     }
 }
 
-/// OLED backlight brightness and blanking control (`/sys/class/backlight` or simulator).
+/// Touch Bar OLED backlight brightness and blanking control (`/sys/class/backlight` or simulator),
+/// distinct from the primary laptop display backlight.
 pub trait BacklightBackend: Send {
     /// Returns the current normalized brightness in `0.0..=1.0`.
     fn brightness(&self) -> Result<f32>;

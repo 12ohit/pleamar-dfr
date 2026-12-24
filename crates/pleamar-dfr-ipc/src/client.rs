@@ -224,7 +224,8 @@ impl KeyEmitter for IpcKeys {
     }
 }
 
-/// [`BacklightBackend`] querying/updating `pleamar-dfrd` backlight state over IPC.
+/// [`BacklightBackend`] querying/updating `pleamar-dfrd` Touch Bar OLED backlight state over IPC
+/// (distinct from the primary laptop display backlight).
 pub struct IpcBacklight(pub Arc<IpcClient>);
 
 impl BacklightBackend for IpcBacklight {

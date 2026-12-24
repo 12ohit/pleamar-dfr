@@ -141,7 +141,7 @@ sys.call("audio.step", 0.05)                        -- command a permitted servi
 
 Available service permissions (`permissions { services: ... }`):
 `"audio"`, `"audio.*"`, `"media"`, `"media.*"`, `"brightness"`, `"brightness.*"`, `"battery"`, `"clock"`, `"network"`, `"bluetooth"`, `"window"`.
-Command examples: `audio.volume`, `audio.step`, `audio.mute`, `media.play_pause`, `media.previous`, `media.next`, `media.seek`, `brightness.level`. (See `pleamar-dfr --docs logic` for the full Luau API.)
+Command examples: `audio.volume`, `audio.step`, `audio.mute`, `media.play_pause`, `media.previous`, `media.next`, `media.seek`, `brightness.level` (note: `"brightness"` / `brightness.level` / `bright_down` / `bright_up` control the **primary laptop display backlight**, whereas the **Touch Bar OLED backlight** is managed separately by `pleamar-dfrd`). (See `pleamar-dfr --docs logic` for the full Luau API.)
 
 ## `pleamar-dfr` bridges (`.plm` ↔ Luau ↔ `/dev/uinput`)
 

@@ -66,9 +66,9 @@ When no user session is active (e.g. TTY or GDM/SDDM/greetd login screen), `plea
 ## 3. OLED Burn-In & Power Options
 
 `pleamar-dfrd` enables OLED protections by default:
-- **Idle Dim & Blank (`OledPowerManager`):** Smoothly dims after `45s` (`--dim-after SECS`) and blanks the OLED panel after `60s` (`--blank-after SECS`), staying awake while you type on the keyboard or use a mouse/trackpad (`--no-wake-on-keyboard` and `--no-wake-on-pointer` disable those keep-awake/wake triggers). Waking from a blanked display via Touch Bar touch wakes the screen without triggering a button press.
+- **Idle Dim & Blank (`OledPowerManager`):** Smoothly dims the **Touch Bar OLED backlight** after `45s` (`--dim-after SECS`) and blanks the Touch Bar OLED panel after `60s` (`--blank-after SECS`), staying awake while you type on the keyboard or use a mouse/trackpad (`--no-wake-on-keyboard` and `--no-wake-on-pointer` disable those keep-awake/wake triggers). Waking from a blanked Touch Bar via touch wakes the Touch Bar OLED without triggering a button press.
 - **Periodic Pixel Shift (`PixelShiftManager`):** Shifts rendered frames by `±2×1 px` on a `60s` orbital schedule with OLED-black border fill and inverse touch coordinate compensation (`--no-pixel-shift` disables it).
-- **Adaptive Brightness:** Scales Touch Bar brightness with the primary display backlight (`--no-adaptive-brightness` disables it).
+- **Adaptive Brightness:** Scales the **Touch Bar OLED backlight** with the **primary display backlight** (`--no-adaptive-brightness` disables it).
 
 ---
 

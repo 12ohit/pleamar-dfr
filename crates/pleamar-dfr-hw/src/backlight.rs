@@ -1,5 +1,5 @@
-//! Linux `/sys/class/backlight` discovery, brightness/blanking control,
-//! and OLED idle-dim / burn-in power management.
+//! Linux `/sys/class/backlight` discovery, Touch Bar OLED brightness/blanking control,
+//! primary laptop display backlight reading (for adaptive brightness), and OLED idle-dim management.
 
 use crate::{HwError, Result};
 use pleamar_dfr_hal::{BacklightBackend, HalError};
