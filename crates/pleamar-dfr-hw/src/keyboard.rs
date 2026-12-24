@@ -481,6 +481,28 @@ impl KeyboardMonitor {
         self.needs_rescan || !self.has_keyboard()
     }
 
+    /// Dynamically enables or disables watching pointer (`mouse`/`trackpad`) nodes.
+    pub fn set_watch_pointer(&mut self, watch_pointer: bool) -> Vec<(PathBuf, String)> {
+        if self.watch_pointer == watch_pointer {
+            return Vec::new();
+        }
+        self.watch_pointer = watch_pointer;
+        if !watch_pointer {
+            self.fds.retain(|d| d.is_keyboard);
+            for dev in &mut self.fds {
+                dev.is_pointer = false;
+            }
+            return Vec::new();
+        }
+        for dev in &mut self.fds {
+            let raw_fd = dev.fd.as_raw_fd();
+            let (vendor, product) = query_id(raw_fd).unwrap_or((0, 0));
+            dev.is_pointer =
+                matches_pointer_input(&dev.name, vendor, product, has_pointer_capability(raw_fd));
+        }
+        self.rescan()
+    }
+
     /// Scans `input_dir` for newly attached matching keyboards/pointers, returning newly opened devices.
     pub fn rescan(&mut self) -> Vec<(PathBuf, String)> {
         let Ok(candidates) = enumerate_event_devices(&self.input_dir) else {

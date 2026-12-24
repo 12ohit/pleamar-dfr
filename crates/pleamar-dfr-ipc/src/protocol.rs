@@ -3,12 +3,12 @@
 use crate::{IpcError, Result};
 use pleamar_dfr_hal::{
     DisplayGeometry, KeyAction, KeyCode, Orientation, PixelFormat, TouchEvent, TouchPhase,
-    TouchbarVariant,
+    TouchbarVariant, UserConfig,
 };
 use std::io::{Read, Write};
 
 /// Current wire protocol version.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// Maximum single IPC message payload (8 MiB, safely above any Touch Bar frame).
 pub const MAX_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
@@ -18,6 +18,7 @@ const TAG_CLIENT_KEY: u8 = 2;
 const TAG_CLIENT_BRIGHTNESS: u8 = 3;
 const TAG_CLIENT_BLANKED: u8 = 4;
 const TAG_CLIENT_PING: u8 = 5;
+const TAG_CLIENT_APPLY_CONFIG: u8 = 6;
 
 const TAG_DAEMON_HELLO: u8 = 101;
 const TAG_DAEMON_TOUCH: u8 = 102;
@@ -41,6 +42,7 @@ pub enum ClientMessage {
     },
     SetBrightness(f32),
     SetBlanked(bool),
+    ApplyConfig(UserConfig),
     Ping,
 }
 
@@ -106,6 +108,10 @@ impl ClientMessage {
                 buf.push(u8::from(*blanked));
                 TAG_CLIENT_BLANKED
             }
+            Self::ApplyConfig(cfg) => {
+                encode_user_config(cfg, &mut buf);
+                TAG_CLIENT_APPLY_CONFIG
+            }
             Self::Ping => TAG_CLIENT_PING,
         };
         write_raw_frame(writer, tag, &buf)
@@ -155,6 +161,7 @@ impl ClientMessage {
             }
             TAG_CLIENT_BRIGHTNESS => Ok(Self::SetBrightness(cur.read_f32()?)),
             TAG_CLIENT_BLANKED => Ok(Self::SetBlanked(cur.read_u8()? != 0)),
+            TAG_CLIENT_APPLY_CONFIG => Ok(Self::ApplyConfig(decode_user_config(&mut cur)?)),
             TAG_CLIENT_PING => Ok(Self::Ping),
             other => Err(IpcError::Protocol(format!("unknown client tag {other}"))),
         }
@@ -537,4 +544,46 @@ fn decode_variant(v: u8) -> Result<TouchbarVariant> {
         3 => Ok(TouchbarVariant::AppleSilicon),
         _ => Err(IpcError::Protocol(format!("invalid touchbar variant {v}"))),
     }
+}
+
+fn encode_user_config(cfg: &UserConfig, buf: &mut Vec<u8>) {
+    buf.extend_from_slice(&cfg.oled.dim_after_secs.to_le_bytes());
+    buf.extend_from_slice(&cfg.oled.blank_after_secs.to_le_bytes());
+    buf.extend_from_slice(&cfg.oled.fade_duration_ms.to_le_bytes());
+    buf.extend_from_slice(&cfg.oled.dim_brightness.to_le_bytes());
+    buf.extend_from_slice(&cfg.oled.active_brightness.to_le_bytes());
+    buf.push(u8::from(cfg.oled.adaptive_brightness));
+    buf.extend_from_slice(&cfg.oled.min_adaptive_brightness.to_le_bytes());
+    buf.push(u8::from(cfg.oled.wake_on_keyboard));
+    buf.push(u8::from(cfg.oled.wake_on_pointer));
+    buf.push(u8::from(cfg.oled.suppress_wake_touch));
+
+    buf.push(u8::from(cfg.pixel_shift.enabled));
+    buf.extend_from_slice(&cfg.pixel_shift.max_shift_x_px.to_le_bytes());
+    buf.extend_from_slice(&cfg.pixel_shift.max_shift_y_px.to_le_bytes());
+    buf.extend_from_slice(&cfg.pixel_shift.step_interval_secs.to_le_bytes());
+}
+
+fn decode_user_config(cur: &mut Cursor<'_>) -> Result<UserConfig> {
+    use pleamar_dfr_hal::{OledSettings, PixelShiftSettings};
+    Ok(UserConfig {
+        oled: OledSettings {
+            dim_after_secs: cur.read_u64()?,
+            blank_after_secs: cur.read_u64()?,
+            fade_duration_ms: cur.read_u64()?,
+            dim_brightness: cur.read_f32()?,
+            active_brightness: cur.read_f32()?,
+            adaptive_brightness: cur.read_u8()? != 0,
+            min_adaptive_brightness: cur.read_f32()?,
+            wake_on_keyboard: cur.read_u8()? != 0,
+            wake_on_pointer: cur.read_u8()? != 0,
+            suppress_wake_touch: cur.read_u8()? != 0,
+        },
+        pixel_shift: PixelShiftSettings {
+            enabled: cur.read_u8()? != 0,
+            max_shift_x_px: cur.read_u16()?,
+            max_shift_y_px: cur.read_u16()?,
+            step_interval_secs: cur.read_u64()?,
+        },
+    })
 }

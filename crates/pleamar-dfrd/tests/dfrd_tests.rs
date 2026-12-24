@@ -1,8 +1,8 @@
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyAction, KeyCode,
-    KeyEmitter, LoggedKeyEvent, Orientation, PixelFormat, PixelShiftConfig, SimulatorBackend,
-    SimulatorConfig, TouchEvent, TouchInputBackend, TouchPhase, TouchbarVariant,
-    render_default_test_strip, transform_frame_to_vec,
+    KeyEmitter, LoggedKeyEvent, OledSettings, Orientation, PixelFormat, PixelShiftConfig,
+    PixelShiftSettings, SimulatorBackend, SimulatorConfig, TouchEvent, TouchInputBackend,
+    TouchPhase, TouchbarVariant, UserConfig, render_default_test_strip, transform_frame_to_vec,
 };
 use pleamar_dfr_hw::{HardwareState, OledPowerConfig, RecoveryConfig, T2RecoveryConfig};
 use pleamar_dfr_ipc::{IpcClient, IpcDisplay, IpcTouch};
@@ -739,5 +739,145 @@ fn daemon_engine_hides_esc_and_advertises_physical_esc_when_present() {
     assert_eq!(client.touchbar_variant(), TouchbarVariant::AppleSilicon);
     assert!(client.has_physical_esc());
     drop(client);
+    let _ = std::fs::remove_file(&sock);
+}
+
+#[test]
+fn apply_config_updates_power_pixel_shift_wake_suppression_and_reverts_on_disconnect() {
+    let sock =
+        std::env::temp_dir().join(format!("pleamar-dfrd-cfg-test-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&sock);
+
+    let geom = DisplayGeometry {
+        logical_width: 2170,
+        logical_height: 60,
+        native_orientation: Orientation::Deg270,
+        pixel_format: PixelFormat::Xrgb8888,
+    };
+    let sim = Arc::new(Mutex::new(
+        SimulatorBackend::new(SimulatorConfig {
+            geometry: geom,
+            snapshot_path: None,
+            auto_snapshot: false,
+            initial_brightness: 1.0,
+            verbose: false,
+        })
+        .unwrap(),
+    ));
+
+    let mut engine = DaemonEngine::new(
+        DaemonConfig {
+            socket_path: sock.clone(),
+            socket_mode: 0o660,
+            pixel_shift: PixelShiftConfig {
+                enabled: true,
+                max_shift_x: 2,
+                max_shift_y: 1,
+                step_interval: Duration::from_secs(5),
+            },
+            oled_power: OledPowerConfig {
+                dim_after: Duration::from_secs(45),
+                fade_duration: Duration::from_millis(1500),
+                blank_after: Duration::from_secs(60),
+                dim_brightness: 0.15,
+                active_brightness: 1.0,
+            },
+            adaptive_brightness: false,
+            suppress_wake_touch: true,
+            poll_interval: Duration::from_millis(2),
+            touchbar_variant: Some(TouchbarVariant::T2NoEsc),
+            ..Default::default()
+        },
+        Box::new(SharedSim(sim.clone())),
+        Box::new(SharedSim(sim.clone())),
+        Some(Box::new(SharedSim(sim.clone()))),
+        Box::new(SharedSim(sim.clone())),
+    )
+    .unwrap();
+
+    let client = std::thread::scope(|s| {
+        let h = s.spawn(|| IpcClient::connect(&sock).unwrap());
+        while !engine.has_client() {
+            engine.step(Instant::now());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        h.join().unwrap()
+    });
+
+    // Advance pixel shift to (1, 0) first.
+    let t0 = Instant::now();
+    engine.step(t0 + Duration::from_secs(5));
+    assert_eq!(engine.current_pixel_shift(), (1, 0));
+    let frames_before_reload = sim.lock().unwrap().frame_count();
+
+    // Client pushes custom UserConfig: disable pixel shift, lower active brightness, disable wake touch suppression,
+    // and shorten blank_after_secs to 10s.
+    let custom = UserConfig {
+        oled: OledSettings {
+            dim_after_secs: 8,
+            blank_after_secs: 12,
+            fade_duration_ms: 500,
+            dim_brightness: 0.1,
+            active_brightness: 0.5,
+            adaptive_brightness: false,
+            min_adaptive_brightness: 0.25,
+            wake_on_keyboard: true,
+            wake_on_pointer: true,
+            suppress_wake_touch: false,
+        },
+        pixel_shift: PixelShiftSettings {
+            enabled: false,
+            max_shift_x_px: 2,
+            max_shift_y_px: 1,
+            step_interval_secs: 60,
+        },
+    };
+    client.apply_config(&custom).unwrap();
+    for _ in 0..10 {
+        engine.step(t0 + Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    // Disabling pixel shift resets offset to (0,0) and immediately re-presents cached frame.
+    assert_eq!(engine.current_pixel_shift(), (0, 0));
+    assert!(sim.lock().unwrap().frame_count() > frames_before_reload);
+    assert!((sim.lock().unwrap().brightness().unwrap() - 0.5).abs() < 0.02);
+
+    // Blank at t0 + 16s (>= 10s idle), then tap with suppress_wake_touch=false -> tap must forward to client!
+    engine.step(t0 + Duration::from_secs(16));
+    assert!(sim.lock().unwrap().is_blanked().unwrap());
+    {
+        let mut s = sim.lock().unwrap();
+        s.push_logical_touch(0, TouchPhase::Down, 80.0, 30.0, 100);
+        s.push_logical_touch(0, TouchPhase::Up, 80.0, 30.0, 110);
+    }
+    engine.step(t0 + Duration::from_secs(17));
+    assert!(!sim.lock().unwrap().is_blanked().unwrap());
+    let mut rx_touch = Vec::new();
+    let mut ipc_touch = IpcTouch(client.clone());
+    for _ in 0..10 {
+        let _ = ipc_touch.poll_events(&mut rx_touch);
+        if rx_touch.len() >= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(rx_touch.len(), 2);
+
+    // Disconnecting client reverts active_brightness back to base system config (1.0) and re-enables pixel shift.
+    drop(ipc_touch);
+    drop(client);
+    for _ in 0..10 {
+        engine.step(t0 + Duration::from_secs(18));
+        if !engine.has_client() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!engine.has_client());
+    assert!((sim.lock().unwrap().brightness().unwrap() - 1.0).abs() < 0.02);
+    engine.step(t0 + Duration::from_secs(24));
+    assert_eq!(engine.current_pixel_shift(), (1, 0));
+
     let _ = std::fs::remove_file(&sock);
 }

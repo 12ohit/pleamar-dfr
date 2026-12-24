@@ -416,14 +416,36 @@ impl OledPowerManager {
         Ok(())
     }
 
+    /// Updates [`OledPowerConfig`] dynamically (for `ApplyConfig` / hot-reload) and
+    /// immediately re-evaluates the idle state against `now`.
+    pub fn update_config(
+        &mut self,
+        mut new_config: OledPowerConfig,
+        preserve_active_brightness: bool,
+        now: Instant,
+        backend: &mut dyn BacklightBackend,
+    ) -> pleamar_dfr_hal::Result<OledPowerState> {
+        if preserve_active_brightness {
+            new_config.active_brightness = self.config.active_brightness;
+        }
+        self.config = new_config;
+        let state = self.tick(now, backend)?;
+        if state == OledPowerState::Active {
+            self.apply_brightness(self.config.active_brightness, backend)?;
+        }
+        Ok(state)
+    }
+
     /// Advances idle dim/blank state machine and updates `backend` as needed.
+    ///
+    /// `Duration::ZERO` for `dim_after` or `blank_after` disables that stage.
     pub fn tick(
         &mut self,
         now: Instant,
         backend: &mut dyn BacklightBackend,
     ) -> pleamar_dfr_hal::Result<OledPowerState> {
         let idle = now.saturating_duration_since(self.last_activity);
-        if idle >= self.config.blank_after {
+        if !self.config.blank_after.is_zero() && idle >= self.config.blank_after {
             if self.state != OledPowerState::Blanked {
                 backend.set_blanked(true)?;
                 self.state = OledPowerState::Blanked;
@@ -432,25 +454,36 @@ impl OledPowerManager {
             return Ok(self.state);
         }
 
-        if idle >= self.config.dim_after {
+        if !self.config.dim_after.is_zero() && idle >= self.config.dim_after {
+            if self.state == OledPowerState::Blanked {
+                backend.set_blanked(false)?;
+            }
+            let eff_dim = self
+                .config
+                .dim_brightness
+                .min(self.config.active_brightness);
             let fade_elapsed = idle - self.config.dim_after;
             if self.config.fade_duration.is_zero() || fade_elapsed >= self.config.fade_duration {
-                if self.state != OledPowerState::Dimmed {
-                    self.state = OledPowerState::Dimmed;
-                    self.apply_brightness(self.config.dim_brightness, backend)?;
-                }
+                self.state = OledPowerState::Dimmed;
+                self.apply_brightness(eff_dim, backend)?;
             } else {
                 self.state = OledPowerState::Dimming;
                 let t = (fade_elapsed.as_secs_f32() / self.config.fade_duration.as_secs_f32())
                     .clamp(0.0, 1.0);
-                let target = self.config.active_brightness
-                    + (self.config.dim_brightness - self.config.active_brightness) * t;
+                let target =
+                    self.config.active_brightness + (eff_dim - self.config.active_brightness) * t;
                 self.apply_brightness(target, backend)?;
             }
             return Ok(self.state);
         }
 
-        self.state = OledPowerState::Active;
+        if self.state == OledPowerState::Blanked {
+            backend.set_blanked(false)?;
+        }
+        if self.state != OledPowerState::Active {
+            self.state = OledPowerState::Active;
+            self.apply_brightness(self.config.active_brightness, backend)?;
+        }
         Ok(self.state)
     }
 

@@ -2,11 +2,18 @@
 //! `BacklightBackend`, `KeyEmitter`), coordinate/pixel transforms, and a
 //! desktop preview simulator for hardware-free Touch Bar development.
 
+pub mod config;
 pub mod geometry;
 pub mod pixel_shift;
 pub mod png;
 pub mod simulator;
 pub mod traits;
+
+pub use config::{
+    ConfigError, DEFAULT_SYSTEM_CONFIG_PATH, LoadedConfig, OledSettings, PixelShiftSettings,
+    UserConfig, atomic_write_file, load_layered_config, resolve_user_config_path,
+    update_config_file_key,
+};
 
 pub use geometry::{
     DisplayGeometry, Orientation, PixelFormat, TouchbarVariant, convert_pixel,

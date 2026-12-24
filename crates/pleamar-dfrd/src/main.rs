@@ -1,8 +1,9 @@
 //! Entry point for `pleamar-dfrd`, the privileged Touch Bar hardware bridge daemon.
 
 use pleamar_dfr_hal::{
-    BacklightBackend, DisplayBackend, DisplayGeometry, KeyEmitter, Orientation, PixelShiftConfig,
-    SimulatorBackend, SimulatorConfig, TouchInputBackend, TouchbarVariant,
+    BacklightBackend, DEFAULT_SYSTEM_CONFIG_PATH, DisplayBackend, DisplayGeometry, KeyEmitter,
+    Orientation, PixelShiftConfig, SimulatorBackend, SimulatorConfig, TouchInputBackend,
+    TouchbarVariant, load_layered_config,
 };
 use pleamar_dfr_hw::backlight::BacklightConfig;
 use pleamar_dfr_hw::{
@@ -12,7 +13,7 @@ use pleamar_dfr_hw::{
 };
 use pleamar_dfr_ipc::resolve_socket_path;
 use pleamar_dfrd::{DaemonConfig, DaemonEngine, spawn_prepare_for_sleep_listener};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,17 +32,16 @@ fn print_help() {
          \t--touchbar-variant VARIANT\n\
          \t                     Touch Bar variant to simulate with --simulator:\n\
          \t                     auto (default), t1, t2_no_esc, t2_esc, apple_silicon\n\
-         \t--no-pixel-shift     Disable periodic OLED pixel shift\n\
-         \t--no-adaptive-brightness  Disable tracking primary screen backlight\n\
-         \t--no-wake-on-keyboard     Do not keep OLED awake / wake on keyboard activity\n\
-         \t--no-wake-on-pointer      Do not keep OLED awake / wake on mouse or trackpad activity\n\
-         \t--dim-after SECS     Idle seconds before OLED dimming (default: 45)\n\
-         \t--blank-after SECS   Idle seconds before OLED blanking (default: 60)\n\
          \t--orientation DEG    Override display rotation (0, 90, 180, 270)\n\
          \t--touch-orientation DEG  Override touch rotation (0, 90, 180, 270)\n\
          \t--debug-touch        Log touch events and IPC delivery\n\
          \t-h, --help           Show this help\n\
-         \t-V, --version        Show version",
+         \t-V, --version        Show version\n\n\
+         FILES:\n\
+         \t/etc/pleamar-dfr/config.toml  System/TTY OLED & pixel-shift defaults\n\n\
+         ENVIRONMENT:\n\
+         \tPLEAMAR_DFR_SOCKET        Override Unix socket path (below --socket)\n\
+         \tPLEAMAR_DFRD_DEBUG_TOUCH  Log touch events, fn_held, and IPC delivery",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -56,6 +56,7 @@ fn main() {
         adaptive_brightness: true,
         wake_on_keyboard: true,
         wake_on_pointer: true,
+        suppress_wake_touch: true,
         min_adaptive_brightness: 0.25,
         primary_backlight_dir: None,
         auto_discover_primary_backlight: false,
@@ -64,6 +65,17 @@ fn main() {
         touchbar_variant: None,
         debug_touch: std::env::var_os("PLEAMAR_DFRD_DEBUG_TOUCH").is_some(),
     };
+    match load_layered_config(Some(Path::new(DEFAULT_SYSTEM_CONFIG_PATH)), None) {
+        Ok(loaded) => {
+            for w in loaded.warnings {
+                eprintln!("pleamar-dfrd: config warning: {w}");
+            }
+            cfg.apply_user_config(&loaded.config);
+        }
+        Err(err) => {
+            eprintln!("pleamar-dfrd: ignoring invalid system config: {err}");
+        }
+    }
     let mut simulator_mode = false;
     let mut variant_flag_used = false;
     let mut snapshot_path: Option<PathBuf> = None;
@@ -97,24 +109,6 @@ fn main() {
                     eprintln!("--snapshot requires a path");
                     std::process::exit(2);
                 })));
-            }
-            "--no-pixel-shift" => cfg.pixel_shift.enabled = false,
-            "--no-adaptive-brightness" => cfg.adaptive_brightness = false,
-            "--no-wake-on-keyboard" => cfg.wake_on_keyboard = false,
-            "--no-wake-on-pointer" | "--no-wake-on-mouse" => cfg.wake_on_pointer = false,
-            "--dim-after" => {
-                let secs: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
-                    eprintln!("--dim-after requires integer seconds");
-                    std::process::exit(2);
-                });
-                cfg.oled_power.dim_after = Duration::from_secs(secs);
-            }
-            "--blank-after" => {
-                let secs: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
-                    eprintln!("--blank-after requires integer seconds");
-                    std::process::exit(2);
-                });
-                cfg.oled_power.blank_after = Duration::from_secs(secs);
             }
             "--orientation" => {
                 display_orientation = Some(parse_orientation_arg(args.next(), "--orientation"));
@@ -248,10 +242,8 @@ fn main() {
 
     if !simulator_mode {
         cfg.t2_recovery = Some(T2RecoveryConfig::default());
-        if cfg.adaptive_brightness {
-            cfg.auto_discover_primary_backlight = true;
-            cfg.primary_backlight_dir = discover_primary_backlight_dir(&BacklightConfig::default());
-        }
+        cfg.auto_discover_primary_backlight = true;
+        cfg.primary_backlight_dir = discover_primary_backlight_dir(&BacklightConfig::default());
     }
 
     let watch_pointer = cfg.wake_on_pointer;

@@ -6,12 +6,15 @@
 
 mod skill;
 
-use pleamar_dfr_hal::{DisplayBackend, KeyEmitter, TouchInputBackend};
+use pleamar_dfr_hal::{
+    DEFAULT_SYSTEM_CONFIG_PATH, DisplayBackend, KeyEmitter, TouchInputBackend, UserConfig,
+    atomic_write_file, load_layered_config, resolve_user_config_path, update_config_file_key,
+};
 use pleamar_dfr_ipc::{IpcClient, IpcDisplay, IpcKeys, IpcTouch, resolve_socket_path};
 use pleamar_dfr_render::{RenderConfig, RenderShutdown, print_grammar, run_scene, validate_scene};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 const SCENE_ENV_VAR: &str = "PLEAMAR_DFR_SCENE";
 
@@ -32,8 +35,23 @@ fn print_help() {
          \t--seconds SECS       Exit after SECS seconds\n\
          \t--reduced-motion     Settle springs immediately\n\
          \t--no-permissions     Run scene without system permissions\n\
+         \t--init-config        Write default ~/.config/pleamar-dfr/config.toml and exit\n\
+         \t--check-config [PATH] Validate config.toml and exit\n\
+         \tconfig get KEY       Print effective value for section.key and exit\n\
+         \tconfig set KEY VAL   Set section.key in user config.toml atomically and exit\n\
          \t-h, --help           Show this help\n\
-         \t-V, --version        Show version",
+         \t-V, --version        Show version\n\n\
+         FILES:\n\
+         \t~/.config/pleamar-dfr/touchbar.plm   User scene (and optional touchbar.luau)\n\
+         \t~/.config/pleamar-dfr/config.toml    User OLED & pixel-shift settings\n\
+         \t/etc/pleamar-dfr/config.toml         System / fallback defaults\n\n\
+         ENVIRONMENT:\n\
+         \tPLEAMAR_DFR_SCENE        Override .plm scene path (below --scene)\n\
+         \tPLEAMAR_DFR_SOCKET       Override pleamar-dfrd Unix socket (below --socket)\n\
+         \tPLEAMAR_DFR_DEBUG_TOUCH  Log incoming touch events in renderer\n\
+         \tPLEAMAR_SOCKETS          Override Pleamar command socket directory\n\
+         \tXDG_CONFIG_HOME / HOME   Resolve ~/.config/pleamar-dfr/ directory\n\
+         \tXDG_RUNTIME_DIR          Default base directory for PLEAMAR_SOCKETS",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -132,6 +150,45 @@ fn main() {
             }
             "--reduced-motion" => reduced_motion = true,
             "--no-permissions" => no_permissions = true,
+            "--init-config" => std::process::exit(cmd_init_config()),
+            "--check-config" => {
+                let explicit = if args.peek().is_some_and(|s| !s.starts_with('-')) {
+                    args.next().map(PathBuf::from)
+                } else {
+                    None
+                };
+                std::process::exit(cmd_check_config(explicit.as_deref()));
+            }
+            "config" => {
+                let sub = args.next().unwrap_or_else(|| {
+                    eprintln!("expected 'config get <KEY>' or 'config set <KEY> <VALUE>'");
+                    std::process::exit(2);
+                });
+                match sub.as_str() {
+                    "get" => {
+                        let key = args.next().unwrap_or_else(|| {
+                            eprintln!("usage: pleamar-dfr config get <section.key>");
+                            std::process::exit(2);
+                        });
+                        std::process::exit(cmd_config_get(&key));
+                    }
+                    "set" => {
+                        let key = args.next().unwrap_or_else(|| {
+                            eprintln!("usage: pleamar-dfr config set <section.key> <value>");
+                            std::process::exit(2);
+                        });
+                        let val = args.next().unwrap_or_else(|| {
+                            eprintln!("usage: pleamar-dfr config set <section.key> <value>");
+                            std::process::exit(2);
+                        });
+                        std::process::exit(cmd_config_set(&key, &val));
+                    }
+                    other => {
+                        eprintln!("unknown config subcommand '{other}' (expected get or set)");
+                        std::process::exit(2);
+                    }
+                }
+            }
             "--install-skill" => std::process::exit(skill::install(true)),
             "--grammar" => print_grammar(),
             "--docs" => {
@@ -191,6 +248,24 @@ fn main() {
     }
     let client = client.expect("connected or exited");
 
+    let user_cfg_path = resolve_user_config_path();
+    let sys_cfg_path = Path::new(DEFAULT_SYSTEM_CONFIG_PATH);
+    let initial_cfg = match load_layered_config(Some(sys_cfg_path), user_cfg_path.as_deref()) {
+        Ok(loaded) => {
+            for w in &loaded.warnings {
+                eprintln!("pleamar-dfr: config warning: {w}");
+            }
+            loaded.config
+        }
+        Err(err) => {
+            eprintln!("pleamar-dfr: config error (using defaults): {err}");
+            UserConfig::default()
+        }
+    };
+    if let Err(err) = client.apply_config(&initial_cfg) {
+        eprintln!("pleamar-dfr: failed to send initial config: {err}");
+    }
+
     let display: Arc<Mutex<Box<dyn DisplayBackend>>> =
         Arc::new(Mutex::new(Box::new(IpcDisplay(client.clone()))));
     let touch: Arc<Mutex<Box<dyn TouchInputBackend>>> =
@@ -218,6 +293,8 @@ fn main() {
             }
         });
 
+    spawn_config_watcher(user_cfg_path, client.clone(), initial_cfg, shutdown.clone());
+
     let mut cfg = RenderConfig::new(scene_path);
     cfg.fps = fps;
     cfg.seconds = seconds;
@@ -230,5 +307,186 @@ fn main() {
     if let Err(err) = run_scene(cfg, display, Some(touch), Some(keys), shutdown) {
         eprintln!("pleamar-dfr: {err}");
         std::process::exit(1);
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct FileStamp {
+    exists: bool,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl FileStamp {
+    fn of(path: &Path) -> Self {
+        match std::fs::metadata(path) {
+            Ok(meta) => Self {
+                exists: true,
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            },
+            Err(_) => Self {
+                exists: false,
+                len: 0,
+                modified: None,
+            },
+        }
+    }
+}
+
+fn spawn_config_watcher(
+    user_path: Option<PathBuf>,
+    client: Arc<IpcClient>,
+    mut last_good: UserConfig,
+    shutdown: RenderShutdown,
+) {
+    let sys_path = PathBuf::from(DEFAULT_SYSTEM_CONFIG_PATH);
+    let mut prev_sys = FileStamp::of(&sys_path);
+    let mut prev_user = user_path.as_deref().map(FileStamp::of);
+
+    let _ = std::thread::Builder::new()
+        .name("dfr-config-watch".into())
+        .spawn(move || {
+            while !shutdown.is_triggered() {
+                std::thread::sleep(Duration::from_millis(500));
+                if shutdown.is_triggered() || client.is_disconnected() {
+                    break;
+                }
+                let cur_sys = FileStamp::of(&sys_path);
+                let cur_user = user_path.as_deref().map(FileStamp::of);
+                if cur_sys == prev_sys && cur_user == prev_user {
+                    continue;
+                }
+                prev_sys = cur_sys;
+                prev_user = cur_user;
+
+                match load_layered_config(Some(&sys_path), user_path.as_deref()) {
+                    Ok(loaded) => {
+                        if loaded.config != last_good {
+                            for w in &loaded.warnings {
+                                eprintln!("pleamar-dfr: config warning: {w}");
+                            }
+                            if let Err(err) = client.apply_config(&loaded.config) {
+                                eprintln!("pleamar-dfr: failed to reload config: {err}");
+                            } else {
+                                last_good = loaded.config;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "pleamar-dfr: config reload error (keeping last-known-good): {err}"
+                        );
+                    }
+                }
+            }
+        });
+}
+
+fn cmd_init_config() -> i32 {
+    let Some(path) = resolve_user_config_path() else {
+        eprintln!("could not determine config directory (HOME or XDG_CONFIG_HOME unset)");
+        return 2;
+    };
+    if path.exists() {
+        eprintln!("config already exists at {}", path.display());
+        return 1;
+    }
+    if let Err(err) = atomic_write_file(&path, &UserConfig::default().to_toml_string()) {
+        eprintln!("failed to initialize config: {err}");
+        return 1;
+    }
+    println!("created {}", path.display());
+    0
+}
+
+fn cmd_check_config(explicit: Option<&Path>) -> i32 {
+    if let Some(path) = explicit {
+        if !path.is_file() {
+            eprintln!("config file not found: {}", path.display());
+            return 1;
+        }
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(err) => {
+                eprintln!("failed to read {}: {err}", path.display());
+                return 1;
+            }
+        };
+        match UserConfig::from_toml_str(&text) {
+            Ok(cfg) => {
+                let (_, warnings) = cfg.sanitized();
+                for w in &warnings {
+                    eprintln!("warning: {w}");
+                }
+                println!("{}: ok", path.display());
+                return 0;
+            }
+            Err(err) => {
+                eprintln!("{}: {err}", path.display());
+                return 1;
+            }
+        }
+    }
+
+    let user_path = resolve_user_config_path();
+    let sys_path = Path::new(DEFAULT_SYSTEM_CONFIG_PATH);
+    match load_layered_config(Some(sys_path), user_path.as_deref()) {
+        Ok(loaded) => {
+            for w in &loaded.warnings {
+                eprintln!("warning: {w}");
+            }
+            match user_path {
+                Some(p) if p.is_file() => println!("{}: ok", p.display()),
+                Some(p) => println!("{} (not created yet): ok (using defaults)", p.display()),
+                None => println!("config: ok (using defaults)"),
+            }
+            0
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+fn cmd_config_get(key: &str) -> i32 {
+    let user_path = resolve_user_config_path();
+    let sys_path = Path::new(DEFAULT_SYSTEM_CONFIG_PATH);
+    match load_layered_config(Some(sys_path), user_path.as_deref()) {
+        Ok(loaded) => match loaded.config.get_key(key) {
+            Ok(val) => {
+                println!("{val}");
+                0
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                1
+            }
+        },
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+fn cmd_config_set(key: &str, value: &str) -> i32 {
+    let Some(path) = resolve_user_config_path() else {
+        eprintln!("could not determine config directory (HOME or XDG_CONFIG_HOME unset)");
+        return 2;
+    };
+    match update_config_file_key(&path, key, value) {
+        Ok((final_val, warnings)) => {
+            for w in &warnings {
+                eprintln!("warning: {w}");
+            }
+            println!("{key} = {final_val}");
+            0
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
     }
 }

@@ -2,10 +2,10 @@ use pleamar_dfr_hal::png::encode_rgba_png;
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyAction, KeyCode,
     KeyEmitter, LoggedKeyEvent, Orientation, PixelFormat, PixelShiftConfig, PixelShiftManager,
-    SimulatorBackend, SimulatorConfig, TouchInputBackend, TouchPhase, apply_pixel_shift,
-    convert_pixel, map_logical_to_physical_norm, map_physical_to_logical,
-    map_physical_to_logical_norm, render_default_test_strip, transform_frame,
-    transform_frame_to_vec,
+    SimulatorBackend, SimulatorConfig, TouchInputBackend, TouchPhase, UserConfig,
+    apply_pixel_shift, convert_pixel, load_layered_config, map_logical_to_physical_norm,
+    map_physical_to_logical, map_physical_to_logical_norm, render_default_test_strip,
+    transform_frame, transform_frame_to_vec, update_config_file_key,
 };
 use std::time::{Duration, Instant};
 
@@ -333,4 +333,97 @@ fn apply_pixel_shift_fills_exposed_borders_with_black() {
     // Shifted interior pixel (x=1, y=1) retains white.
     assert_eq!(pixel_at(&dst, 4, 1, 1), [255, 255, 255, 255]);
     assert_eq!(pixel_at(&dst, 4, 3, 0), [255, 255, 255, 255]);
+}
+
+#[test]
+fn config_toml_parse_clamp_layer_and_atomic_update() {
+    let parsed = UserConfig::from_toml_str(
+        r#"
+        # User settings
+        [oled]
+        dim_after_secs = 2        # clamped to 5
+        blank_after_secs = 9000   # clamped to 7200
+        fade_duration_ms = 8000   # clamped to 5000
+        dim_brightness = 0.005    # clamped to 0.02
+        active_brightness = 0.8
+        adaptive_brightness = false
+        min_adaptive_brightness = 0.01 # clamped to 0.05
+        wake_on_keyboard = false
+        wake_on_pointer = true
+        suppress_wake_touch = false
+
+        [pixel_shift]
+        enabled = true
+        max_shift_x_px = 12       # clamped to 8
+        max_shift_y_px = 9        # clamped to 4
+        step_interval_secs = 1    # clamped to 5
+        "#,
+    )
+    .unwrap();
+    let (clamped, warnings) = parsed.sanitized();
+    assert_eq!(clamped.oled.dim_after_secs, 5);
+    assert_eq!(clamped.oled.blank_after_secs, 7200);
+    assert_eq!(clamped.oled.fade_duration_ms, 5000);
+    assert!((clamped.oled.dim_brightness - 0.02).abs() < 1e-6);
+    assert!((clamped.oled.active_brightness - 0.8).abs() < 1e-6);
+    assert!(!clamped.oled.adaptive_brightness);
+    assert!((clamped.oled.min_adaptive_brightness - 0.05).abs() < 1e-6);
+    assert!(!clamped.oled.wake_on_keyboard);
+    assert!(clamped.oled.wake_on_pointer);
+    assert!(!clamped.oled.suppress_wake_touch);
+    assert_eq!(clamped.pixel_shift.max_shift_x_px, 8);
+    assert_eq!(clamped.pixel_shift.max_shift_y_px, 4);
+    assert_eq!(clamped.pixel_shift.step_interval_secs, 5);
+    assert!(!warnings.is_empty());
+
+    // Zero timeouts are preserved (disabled).
+    let zero_cfg = UserConfig::from_toml_str("[oled]\ndim_after_secs = 0\nblank_after_secs = 0\n")
+        .unwrap()
+        .sanitized()
+        .0;
+    assert_eq!(zero_cfg.oled.dim_after_secs, 0);
+    assert_eq!(zero_cfg.oled.blank_after_secs, 0);
+
+    // Reject unknown keys, unknown sections, negative integers, and duplicate keys.
+    assert!(UserConfig::from_toml_str("[oled]\ndim_after = 30\n").is_err());
+    assert!(UserConfig::from_toml_str("[unknown]\nx = 1\n").is_err());
+    assert!(UserConfig::from_toml_str("[oled]\ndim_after_secs = -5\n").is_err());
+    assert!(
+        UserConfig::from_toml_str("[oled]\ndim_after_secs = 10\ndim_after_secs = 20\n").is_err()
+    );
+
+    // Layered loading + atomic update preserving comments.
+    let dir = std::env::temp_dir().join(format!("pleamar-dfr-cfg-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sys_path = dir.join("sys.toml");
+    let user_path = dir.join("user.toml");
+    std::fs::write(
+        &sys_path,
+        "[oled]\nwake_on_keyboard = false\ndim_after_secs = 20\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &user_path,
+        "# keep this comment\n[oled]\ndim_after_secs = 35\n",
+    )
+    .unwrap();
+
+    let loaded = load_layered_config(Some(&sys_path), Some(&user_path)).unwrap();
+    assert_eq!(loaded.config.oled.dim_after_secs, 35);
+    assert!(!loaded.config.oled.wake_on_keyboard);
+
+    let (val, _) = update_config_file_key(&user_path, "oled.fade_duration_ms", "2500").unwrap();
+    assert_eq!(val, "2500");
+    let updated_raw = std::fs::read_to_string(&user_path).unwrap();
+    assert!(updated_raw.contains("# keep this comment"));
+    assert_eq!(
+        UserConfig::from_toml_str(&updated_raw)
+            .unwrap()
+            .oled
+            .fade_duration_ms,
+        2500
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

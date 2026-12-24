@@ -6,7 +6,7 @@ use crate::fallback::FallbackStrip;
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyEmitter,
     Orientation, PixelFormat, PixelShiftConfig, PixelShiftManager, TouchEvent, TouchInputBackend,
-    TouchPhase, TouchbarVariant, apply_pixel_shift, transform_frame,
+    TouchPhase, TouchbarVariant, UserConfig, apply_pixel_shift, transform_frame,
 };
 use pleamar_dfr_hw::backlight::BacklightConfig;
 use pleamar_dfr_hw::{
@@ -41,10 +41,12 @@ pub struct DaemonConfig {
     pub poll_interval: Duration,
     /// Scale Touch Bar brightness dynamically with primary display backlight when present.
     pub adaptive_brightness: bool,
-    /// Keep OLED awake and wake on physical keyboard presses (excluding `Fn` layer key).
+    /// Keep OLED awake and wake on physical keyboard presses (including `KEY_FN`).
     pub wake_on_keyboard: bool,
     /// Keep OLED awake and wake on mouse/trackpad motion, scroll, or button/touch activity.
     pub wake_on_pointer: bool,
+    /// Swallow the first tap that wakes a blanked OLED instead of forwarding it.
+    pub suppress_wake_touch: bool,
     /// Minimum Touch Bar brightness floor (`0.05..=1.0`) under adaptive brightness.
     pub min_adaptive_brightness: f32,
     /// Optional primary laptop display sysfs backlight directory for adaptive brightness.
@@ -72,6 +74,7 @@ impl Default for DaemonConfig {
             adaptive_brightness: true,
             wake_on_keyboard: true,
             wake_on_pointer: true,
+            suppress_wake_touch: true,
             min_adaptive_brightness: 0.25,
             primary_backlight_dir: None,
             auto_discover_primary_backlight: false,
@@ -86,6 +89,7 @@ impl Default for DaemonConfig {
 /// Core hardware bridge orchestrator running inside `pleamar-dfrd`.
 pub struct DaemonEngine {
     config: DaemonConfig,
+    base_user_config: UserConfig,
     geometry: DisplayGeometry,
     display: Box<dyn DisplayBackend>,
     touch: Box<dyn TouchInputBackend>,
@@ -117,6 +121,56 @@ struct ClientConn {
     stream: UnixStream,
     rx_acc: FrameAccumulator,
     pending_rx: VecDeque<ClientMessage>,
+}
+
+impl DaemonConfig {
+    /// Applies sanitized [`UserConfig`] values onto this [`DaemonConfig`].
+    pub fn apply_user_config(&mut self, user: &UserConfig) {
+        self.oled_power = OledPowerConfig {
+            dim_after: Duration::from_secs(user.oled.dim_after_secs),
+            fade_duration: Duration::from_millis(user.oled.fade_duration_ms),
+            blank_after: Duration::from_secs(user.oled.blank_after_secs),
+            dim_brightness: user.oled.dim_brightness,
+            active_brightness: user.oled.active_brightness,
+        };
+        self.adaptive_brightness = user.oled.adaptive_brightness;
+        self.min_adaptive_brightness = user.oled.min_adaptive_brightness;
+        self.wake_on_keyboard = user.oled.wake_on_keyboard;
+        self.wake_on_pointer = user.oled.wake_on_pointer;
+        self.suppress_wake_touch = user.oled.suppress_wake_touch;
+        self.pixel_shift = PixelShiftConfig {
+            enabled: user.pixel_shift.enabled,
+            max_shift_x: user.pixel_shift.max_shift_x_px,
+            max_shift_y: user.pixel_shift.max_shift_y_px,
+            step_interval: Duration::from_secs(user.pixel_shift.step_interval_secs),
+        };
+    }
+
+    /// Extracts the user-configurable slice as a [`UserConfig`].
+    #[must_use]
+    pub fn to_user_config(&self) -> UserConfig {
+        use pleamar_dfr_hal::{OledSettings, PixelShiftSettings};
+        UserConfig {
+            oled: OledSettings {
+                dim_after_secs: self.oled_power.dim_after.as_secs(),
+                blank_after_secs: self.oled_power.blank_after.as_secs(),
+                fade_duration_ms: self.oled_power.fade_duration.as_millis() as u64,
+                dim_brightness: self.oled_power.dim_brightness,
+                active_brightness: self.oled_power.active_brightness,
+                adaptive_brightness: self.adaptive_brightness,
+                min_adaptive_brightness: self.min_adaptive_brightness,
+                wake_on_keyboard: self.wake_on_keyboard,
+                wake_on_pointer: self.wake_on_pointer,
+                suppress_wake_touch: self.suppress_wake_touch,
+            },
+            pixel_shift: PixelShiftSettings {
+                enabled: self.pixel_shift.enabled,
+                max_shift_x_px: self.pixel_shift.max_shift_x,
+                max_shift_y_px: self.pixel_shift.max_shift_y,
+                step_interval_secs: self.pixel_shift.step_interval.as_secs(),
+            },
+        }
+    }
 }
 
 impl DaemonEngine {
@@ -164,6 +218,7 @@ impl DaemonEngine {
         } else {
             RecoverySupervisor::new_recovering(config.recovery.clone(), now)
         };
+        let base_user_config = config.to_user_config();
         let mut engine = Self {
             touchbar_variant,
             variant_source,
@@ -177,6 +232,7 @@ impl DaemonEngine {
             recovery,
             sleep_rx: None,
             config,
+            base_user_config,
             geometry,
             display,
             touch,
@@ -473,6 +529,9 @@ impl DaemonEngine {
             && bl.is_active()
         {
             let _ = bl.set_blanked(false);
+            let _ = self
+                .oled_power
+                .update_config(self.config.oled_power.clone(), false, now, bl);
             let _ = self.oled_power.note_activity(now, bl);
             let _ = bl.set_brightness(self.config.oled_power.active_brightness);
         }
@@ -541,7 +600,12 @@ impl DaemonEngine {
             return;
         }
         self.last_primary_level = Some(primary);
-        let floor = self.config.min_adaptive_brightness.clamp(0.05, 1.0);
+        let ceiling = self.config.oled_power.active_brightness.clamp(0.05, 1.0);
+        let floor = self
+            .config
+            .min_adaptive_brightness
+            .clamp(0.05, 1.0)
+            .min(ceiling);
         let scaled = if self
             .backlight
             .as_deref()
@@ -549,10 +613,10 @@ impl DaemonEngine {
             .is_some_and(|steps| steps <= 4)
         {
             // Coarse panels like hid_appletb_bl (0=off, 1=dim, 2=active) should stay at full
-            // brightness when active unless the primary display is nearly off.
-            if primary > 0.05 { 1.0 } else { floor }
+            // configured ceiling when active unless the primary display is nearly off.
+            if primary > 0.05 { ceiling } else { floor }
         } else {
-            (floor + (1.0 - floor) * primary).clamp(floor, 1.0)
+            (floor + (ceiling - floor) * primary).clamp(floor, ceiling)
         };
         if let Some(bl) = self.backlight.as_deref_mut() {
             let _ = self.oled_power.set_active_brightness(scaled, bl);
@@ -623,7 +687,7 @@ impl DaemonEngine {
         for mut ev in self.touch_buf.drain(..) {
             let suppress = match ev.phase {
                 TouchPhase::Down => {
-                    if was_blanked {
+                    if was_blanked && self.config.suppress_wake_touch {
                         self.suppressed_touch_slots.insert(ev.slot);
                         true
                     } else {
@@ -683,6 +747,11 @@ impl DaemonEngine {
 
         if self.client.is_none() && fallback_dirty {
             self.render_fallback();
+        } else if self.client.is_none() {
+            // Client dropped during touch write -> revert to base system config.
+            let base = self.base_user_config.clone();
+            self.apply_user_config(&base, now);
+            self.render_fallback();
         }
     }
 
@@ -740,6 +809,9 @@ impl DaemonEngine {
                         let _ = bl.set_blanked(blanked);
                     }
                 }
+                ClientMessage::ApplyConfig(cfg) => {
+                    self.apply_user_config(&cfg, now);
+                }
                 ClientMessage::Ping => {
                     if let Some(c) = self.client.as_mut() {
                         let _ = DaemonMessage::Pong.write_to(&mut c.stream);
@@ -750,7 +822,56 @@ impl DaemonEngine {
 
         if disconnected {
             self.client = None;
+            let base = self.base_user_config.clone();
+            self.apply_user_config(&base, now);
             self.render_fallback();
+        }
+    }
+
+    /// Validates, clamps, and applies a [`UserConfig`] snapshot dynamically.
+    pub fn apply_user_config(&mut self, raw: &UserConfig, now: Instant) {
+        let (sanitized, warnings) = raw.sanitized();
+        if sanitized == self.config.to_user_config() {
+            return;
+        }
+        for w in warnings {
+            eprintln!("pleamar-dfrd: config warning: {w}");
+        }
+
+        let prev_adaptive = self.config.adaptive_brightness;
+        let prev_pixel_shift = self.config.pixel_shift.clone();
+        self.config.apply_user_config(&sanitized);
+
+        if let Some(kbd) = self.keyboard.as_mut() {
+            for (path, name) in kbd.set_watch_pointer(self.config.wake_on_pointer) {
+                println!("pleamar-dfrd · input {} ({:?})", path.display(), name);
+            }
+        }
+
+        if self.config.pixel_shift != prev_pixel_shift {
+            let prev_offset = self.pixel_shift.current_offset();
+            self.pixel_shift = PixelShiftManager::new(self.config.pixel_shift.clone(), now);
+            if self.pixel_shift.current_offset() != prev_offset {
+                self.re_present_cached();
+            }
+        }
+
+        let preserve_adaptive = prev_adaptive && self.config.adaptive_brightness;
+        if let Some(bl) = self.backlight.as_deref_mut()
+            && bl.is_active()
+        {
+            let _ = self.oled_power.update_config(
+                self.config.oled_power.clone(),
+                preserve_adaptive,
+                now,
+                bl,
+            );
+        }
+
+        if self.config.adaptive_brightness {
+            self.last_primary_level = None;
+            self.last_adaptive_check = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
+            self.poll_adaptive_brightness(now);
         }
     }
 

@@ -878,3 +878,63 @@ fn physical_esc_detection_covers_dmi_dt_and_geometry_fallback() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn oled_power_manager_zero_timeouts_dim_cap_and_dynamic_update() {
+    let root = std::env::temp_dir().join(format!("pleamar-dfr-bl3-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let appletb = root.join("appletb_backlight");
+    std::fs::create_dir_all(&appletb).unwrap();
+    std::fs::write(appletb.join("max_brightness"), "255\n").unwrap();
+    std::fs::write(appletb.join("brightness"), "255\n").unwrap();
+    std::fs::write(appletb.join("bl_power"), "0\n").unwrap();
+
+    let mut bl = SysfsBacklightBackend::open(BacklightConfig {
+        sysfs_root: root.clone(),
+        ..Default::default()
+    })
+    .unwrap();
+
+    // dim_after = 0 disables dimming, while blank_after still blanks; dim_brightness > active_brightness caps at active_brightness.
+    let t0 = Instant::now();
+    let mut pm = OledPowerManager::new(
+        OledPowerConfig {
+            dim_after: Duration::ZERO,
+            fade_duration: Duration::from_millis(500),
+            blank_after: Duration::from_secs(30),
+            dim_brightness: 0.6,
+            active_brightness: 0.4,
+        },
+        t0,
+    );
+    assert_eq!(
+        pm.tick(t0 + Duration::from_secs(20), &mut bl).unwrap(),
+        OledPowerState::Active
+    );
+    assert_eq!(
+        pm.tick(t0 + Duration::from_secs(30), &mut bl).unwrap(),
+        OledPowerState::Blanked
+    );
+    assert!(bl.is_blanked().unwrap());
+
+    // Dynamic update disabling blank_after and enabling dim_after transitions Blanked -> Dimmed without brightening past active_brightness.
+    let st = pm
+        .update_config(
+            OledPowerConfig {
+                dim_after: Duration::from_secs(10),
+                fade_duration: Duration::from_millis(500),
+                blank_after: Duration::ZERO,
+                dim_brightness: 0.6,
+                active_brightness: 0.4,
+            },
+            false,
+            t0 + Duration::from_secs(30),
+            &mut bl,
+        )
+        .unwrap();
+    assert_eq!(st, OledPowerState::Dimmed);
+    assert!(!bl.is_blanked().unwrap());
+    assert!((bl.brightness().unwrap() - 0.4).abs() < 0.02);
+
+    let _ = std::fs::remove_dir_all(&root);
+}

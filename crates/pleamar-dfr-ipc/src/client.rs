@@ -4,7 +4,7 @@ use crate::protocol::{ClientMessage, DaemonMessage, PROTOCOL_VERSION};
 use crate::{IpcError, Result};
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyAction, KeyCode,
-    KeyEmitter, TouchEvent, TouchInputBackend, TouchbarVariant,
+    KeyEmitter, TouchEvent, TouchInputBackend, TouchbarVariant, UserConfig,
 };
 use std::collections::VecDeque;
 use std::net::Shutdown;
@@ -148,6 +148,11 @@ impl IpcClient {
     #[must_use]
     pub fn take_fn_changed(&self) -> Option<bool> {
         self.state.fn_pending.lock().ok().and_then(|mut g| g.take())
+    }
+
+    /// Sends validated user configuration to `pleamar-dfrd` over IPC.
+    pub fn apply_config(&self, config: &UserConfig) -> Result<()> {
+        self.send(&ClientMessage::ApplyConfig(config.clone()))
     }
 
     fn send(&self, msg: &ClientMessage) -> Result<()> {

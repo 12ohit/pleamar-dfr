@@ -1,6 +1,7 @@
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, KeyAction, KeyCode, KeyEmitter,
-    Orientation, PixelFormat, TouchEvent, TouchInputBackend, TouchPhase, TouchbarVariant,
+    OledSettings, Orientation, PixelFormat, PixelShiftSettings, TouchEvent, TouchInputBackend,
+    TouchPhase, TouchbarVariant, UserConfig,
 };
 use pleamar_dfr_ipc::protocol::{ClientMessage, DaemonMessage, PROTOCOL_VERSION};
 use pleamar_dfr_ipc::{IpcBacklight, IpcClient, IpcDisplay, IpcError, IpcKeys, IpcTouch};
@@ -54,6 +55,26 @@ fn protocol_round_trips_all_message_variants() {
         },
         ClientMessage::SetBrightness(0.5),
         ClientMessage::SetBlanked(true),
+        ClientMessage::ApplyConfig(UserConfig {
+            oled: OledSettings {
+                dim_after_secs: 30,
+                blank_after_secs: 90,
+                fade_duration_ms: 800,
+                dim_brightness: 0.1,
+                active_brightness: 0.85,
+                adaptive_brightness: false,
+                min_adaptive_brightness: 0.2,
+                wake_on_keyboard: false,
+                wake_on_pointer: true,
+                suppress_wake_touch: false,
+            },
+            pixel_shift: PixelShiftSettings {
+                enabled: false,
+                max_shift_x_px: 4,
+                max_shift_y_px: 2,
+                step_interval_secs: 120,
+            },
+        }),
         ClientMessage::Ping,
     ];
     for msg in client_msgs {
