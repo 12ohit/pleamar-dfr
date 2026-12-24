@@ -3,11 +3,12 @@
 use crate::{IpcError, Result};
 use pleamar_dfr_hal::{
     DisplayGeometry, KeyAction, KeyCode, Orientation, PixelFormat, TouchEvent, TouchPhase,
+    TouchbarVariant,
 };
 use std::io::{Read, Write};
 
 /// Current wire protocol version.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// Maximum single IPC message payload (8 MiB, safely above any Touch Bar frame).
 pub const MAX_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
@@ -51,6 +52,7 @@ pub enum DaemonMessage {
         geometry: DisplayGeometry,
         brightness: f32,
         blanked: bool,
+        variant: TouchbarVariant,
     },
     Touch(TouchEvent),
     PowerState {
@@ -169,6 +171,7 @@ impl DaemonMessage {
                 geometry,
                 brightness,
                 blanked,
+                variant,
             } => {
                 buf.extend_from_slice(&version.to_le_bytes());
                 buf.extend_from_slice(&geometry.logical_width.to_le_bytes());
@@ -177,6 +180,7 @@ impl DaemonMessage {
                 buf.push(encode_pixel_format(geometry.pixel_format));
                 buf.extend_from_slice(&brightness.to_le_bytes());
                 buf.push(u8::from(*blanked));
+                buf.push(encode_variant(*variant));
                 TAG_DAEMON_HELLO
             }
             Self::Touch(ev) => {
@@ -223,6 +227,7 @@ impl DaemonMessage {
                 let pixel_format = decode_pixel_format(cur.read_u8()?)?;
                 let brightness = cur.read_f32()?;
                 let blanked = cur.read_u8()? != 0;
+                let variant = decode_variant(cur.read_u8()?)?;
                 Ok(Self::Hello {
                     version,
                     geometry: DisplayGeometry {
@@ -233,6 +238,7 @@ impl DaemonMessage {
                     },
                     brightness,
                     blanked,
+                    variant,
                 })
             }
             TAG_DAEMON_TOUCH => Ok(Self::Touch(TouchEvent {
@@ -511,5 +517,24 @@ fn decode_key_code(tag: u8, val: u16) -> Result<KeyCode> {
         15 => Ok(KeyCode::LeftMeta),
         16 => Ok(KeyCode::RawEvdev(val)),
         _ => Err(IpcError::Protocol(format!("invalid key code tag {tag}"))),
+    }
+}
+
+const fn encode_variant(v: TouchbarVariant) -> u8 {
+    match v {
+        TouchbarVariant::T1 => 0,
+        TouchbarVariant::T2NoEsc => 1,
+        TouchbarVariant::T2Esc => 2,
+        TouchbarVariant::AppleSilicon => 3,
+    }
+}
+
+fn decode_variant(v: u8) -> Result<TouchbarVariant> {
+    match v {
+        0 => Ok(TouchbarVariant::T1),
+        1 => Ok(TouchbarVariant::T2NoEsc),
+        2 => Ok(TouchbarVariant::T2Esc),
+        3 => Ok(TouchbarVariant::AppleSilicon),
+        _ => Err(IpcError::Protocol(format!("invalid touchbar variant {v}"))),
     }
 }

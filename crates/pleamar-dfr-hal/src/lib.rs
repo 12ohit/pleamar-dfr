@@ -9,8 +9,9 @@ pub mod simulator;
 pub mod traits;
 
 pub use geometry::{
-    DisplayGeometry, Orientation, PixelFormat, convert_pixel, map_logical_to_physical_norm,
-    map_physical_to_logical, map_physical_to_logical_norm, transform_frame, transform_frame_to_vec,
+    DisplayGeometry, Orientation, PixelFormat, TouchbarVariant, convert_pixel,
+    map_logical_to_physical_norm, map_physical_to_logical, map_physical_to_logical_norm,
+    transform_frame, transform_frame_to_vec,
 };
 pub use pixel_shift::{PixelShiftConfig, PixelShiftManager, apply_pixel_shift};
 pub use simulator::{LoggedKeyEvent, SimulatorBackend, SimulatorConfig, render_default_test_strip};

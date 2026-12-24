@@ -1,6 +1,6 @@
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyAction, KeyCode,
-    Orientation, TouchInputBackend, TouchPhase,
+    Orientation, TouchInputBackend, TouchPhase, TouchbarVariant,
 };
 use pleamar_dfr_hw::backlight::BacklightConfig;
 use pleamar_dfr_hw::drm::enumerate_dri_cards;
@@ -9,10 +9,14 @@ use pleamar_dfr_hw::{
     AbsAxisBounds, DrmConfig, DrmDisplayBackend, EvdevConfig, EvdevTouchBackend, HardwareState,
     HwError, KeyboardActivity, KeyboardStateTracker, MtStateMachine, OledPowerConfig,
     OledPowerManager, OledPowerState, RecoveryAction, RecoveryConfig, RecoverySupervisor,
-    SysfsBacklightBackend, T2RecoveryConfig, T2RecoveryOutcome, build_key_sequence,
-    discover_primary_backlight_dir, infer_orientation, is_touchbar_drm_driver, key_code_to_linux,
-    matches_keyboard_input, matches_pointer_input, matches_touchbar_input, read_backlight_level,
-    recover_t2_touchbar,
+    SysfsBacklightBackend, T2RecoveryConfig, T2RecoveryOutcome, VariantSource, build_key_sequence,
+    detect_physical_esc_in, detect_touchbar_variant_for_dmi,
+    detect_touchbar_variant_for_dt_compatible, detect_touchbar_variant_in,
+    detect_usb_touchbar_id_in, discover_primary_backlight_dir, has_physical_esc_for_dmi,
+    has_physical_esc_for_dt_compatible, infer_orientation, is_touchbar_drm_driver,
+    key_code_to_linux, matches_keyboard_input, matches_pointer_input, matches_touchbar_input,
+    read_backlight_level, recover_t2_touchbar, resolve_has_physical_esc, resolve_touchbar_variant,
+    resolve_touchbar_variant_with_source,
 };
 use std::time::{Duration, Instant};
 
@@ -701,6 +705,175 @@ fn t2_usb_recovery_handles_missing_bound_unbound_and_config_cycling() {
             cycled_config: true,
             bound_driver: false,
         }
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn physical_esc_detection_covers_dmi_dt_and_geometry_fallback() {
+    // 2016–2019 Touch Bar MacBooks without physical Esc
+    for model in [
+        "MacBookPro13,2",
+        "MacBookPro13,3",
+        "MacBookPro14,2",
+        "MacBookPro14,3",
+        "MacBookPro15,1",
+        "MacBookPro15,2",
+        "MacBookPro15,3",
+        "MacBookPro15,4",
+    ] {
+        assert_eq!(has_physical_esc_for_dmi(model), Some(false), "{model}");
+    }
+
+    // 2019 16", 2020 13", M1/M2 Touch Bar models (and non-TB 13,1/14,1) with physical Esc
+    for model in [
+        "MacBookPro13,1",
+        "MacBookPro14,1",
+        "MacBookPro16,1",
+        "MacBookPro16,2",
+        "MacBookPro16,3",
+        "MacBookPro16,4",
+        "MacBookPro17,1",
+        "Mac14,7",
+    ] {
+        assert_eq!(has_physical_esc_for_dmi(model), Some(true), "{model}");
+    }
+
+    // Non-Apple machines return None so geometry fallback decides
+    assert_eq!(has_physical_esc_for_dmi("ThinkPad X1 Carbon"), None);
+
+    // Apple Silicon Device Tree compatible strings
+    assert_eq!(
+        has_physical_esc_for_dt_compatible(b"apple,j293\0apple,t8103\0apple,arm-platform\0"),
+        Some(true)
+    );
+    assert_eq!(
+        has_physical_esc_for_dt_compatible(b"apple,j493\0apple,t8112\0"),
+        Some(true)
+    );
+    assert_eq!(
+        has_physical_esc_for_dt_compatible(b"raspberrypi,5-model-b\0"),
+        None
+    );
+
+    // Sysfs/DT filesystem probing
+    let root = std::env::temp_dir().join(format!("pleamar-dfr-plat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dmi = root.join("dmi/product_name");
+    let dt = root.join("dt");
+    std::fs::create_dir_all(dmi.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&dt).unwrap();
+
+    std::fs::write(&dmi, "MacBookPro15,2\n").unwrap();
+    assert_eq!(detect_physical_esc_in(&dmi, &[&dt]), Some(false));
+
+    std::fs::write(&dmi, "MacBookPro16,1\n").unwrap();
+    assert_eq!(detect_physical_esc_in(&dmi, &[&dt]), Some(true));
+
+    // When DMI is absent/non-Apple, Device Tree compatible is checked
+    std::fs::remove_file(&dmi).unwrap();
+    std::fs::write(dt.join("compatible"), b"apple,j493\0apple,t8112\0").unwrap();
+    assert_eq!(detect_physical_esc_in(&dmi, &[&dt]), Some(true));
+
+    // Geometry fallback & explicit override resolution
+    let intel_2170 = DisplayGeometry::macbook_intel_2170x60();
+    let intel_2008 = DisplayGeometry::macbook_intel_2008x60();
+    let asahi_2008 = DisplayGeometry::apple_silicon_2008x64();
+    assert!(!resolve_has_physical_esc(None, None, intel_2170));
+    assert!(resolve_has_physical_esc(None, None, asahi_2008));
+    assert!(resolve_has_physical_esc(None, Some(true), intel_2170));
+    assert!(!resolve_has_physical_esc(None, Some(false), asahi_2008));
+    assert!(resolve_has_physical_esc(
+        Some(true),
+        Some(false),
+        intel_2170
+    ));
+    assert!(!resolve_has_physical_esc(
+        Some(false),
+        Some(true),
+        asahi_2008
+    ));
+
+    // Full TouchbarVariant detection & resolution
+    assert_eq!(
+        detect_touchbar_variant_for_dmi("MacBookPro14,2"),
+        Some(TouchbarVariant::T1)
+    );
+    assert_eq!(
+        detect_touchbar_variant_for_dmi("MacBookPro15,2"),
+        Some(TouchbarVariant::T2NoEsc)
+    );
+    assert_eq!(
+        detect_touchbar_variant_for_dmi("MacBookPro16,1"),
+        Some(TouchbarVariant::T2Esc)
+    );
+    assert_eq!(
+        detect_touchbar_variant_for_dmi("Mac14,7"),
+        Some(TouchbarVariant::AppleSilicon)
+    );
+    assert_eq!(detect_touchbar_variant_for_dmi("MacBookPro14,1"), None);
+    assert_eq!(
+        detect_touchbar_variant_for_dt_compatible(b"apple,j293\0apple,t8103\0"),
+        Some(TouchbarVariant::AppleSilicon)
+    );
+    assert_eq!(
+        detect_touchbar_variant_in(&dmi, &[&dt]),
+        Some(TouchbarVariant::AppleSilicon)
+    );
+    assert_eq!(
+        resolve_touchbar_variant(None, None, Some("adp"), intel_2170),
+        TouchbarVariant::AppleSilicon
+    );
+    assert_eq!(
+        resolve_touchbar_variant(None, None, Some("appletbdrm"), intel_2008),
+        TouchbarVariant::T2Esc
+    );
+    assert_eq!(
+        resolve_touchbar_variant(None, None, Some("appletbdrm"), intel_2170),
+        TouchbarVariant::T2NoEsc
+    );
+    assert_eq!(
+        resolve_touchbar_variant(
+            Some(TouchbarVariant::T1),
+            Some(TouchbarVariant::AppleSilicon),
+            Some("adp"),
+            asahi_2008
+        ),
+        TouchbarVariant::T1
+    );
+
+    // USB ID fallback (05ac:8600 -> T1 vs 05ac:8302 -> T2) when DMI/DT is unavailable
+    let usb_root = root.join("usb");
+    let t1_dev = usb_root.join("1-2");
+    std::fs::create_dir_all(&t1_dev).unwrap();
+    std::fs::write(t1_dev.join("idVendor"), "05ac\n").unwrap();
+    std::fs::write(t1_dev.join("idProduct"), "8600\n").unwrap();
+    assert_eq!(detect_usb_touchbar_id_in(&usb_root), Some((0x05ac, 0x8600)));
+
+    assert_eq!(
+        resolve_touchbar_variant_with_source(
+            None,
+            None,
+            Some("appletbdrm"),
+            Some((0x05ac, 0x8600)),
+            intel_2170
+        ),
+        (TouchbarVariant::T1, VariantSource::DrmAndUsb)
+    );
+    assert_eq!(
+        resolve_touchbar_variant_with_source(
+            None,
+            None,
+            Some("appletbdrm"),
+            Some((0x05ac, 0x8302)),
+            intel_2008
+        ),
+        (TouchbarVariant::T2Esc, VariantSource::DrmAndUsb)
+    );
+    assert_eq!(
+        resolve_touchbar_variant_with_source(None, None, None, Some((0x0000, 0x0000)), intel_2170),
+        (TouchbarVariant::T2NoEsc, VariantSource::GeometryFallback)
     );
 
     let _ = std::fs::remove_dir_all(&root);

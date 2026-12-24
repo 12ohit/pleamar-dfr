@@ -1,14 +1,14 @@
 //! Entry point for `pleamar-dfrd`, the privileged Touch Bar hardware bridge daemon.
 
 use pleamar_dfr_hal::{
-    BacklightBackend, DisplayBackend, DisplayGeometry, KeyEmitter, Orientation, PixelFormat,
-    PixelShiftConfig, SimulatorBackend, SimulatorConfig, TouchInputBackend,
+    BacklightBackend, DisplayBackend, DisplayGeometry, KeyEmitter, Orientation, PixelShiftConfig,
+    SimulatorBackend, SimulatorConfig, TouchInputBackend, TouchbarVariant,
 };
 use pleamar_dfr_hw::backlight::BacklightConfig;
 use pleamar_dfr_hw::{
     DrmConfig, DrmDisplayBackend, EvdevConfig, EvdevTouchBackend, KeyboardMonitor, OledPowerConfig,
     RecoveryConfig, SysfsBacklightBackend, T2RecoveryConfig, UinputKeyEmitter,
-    discover_primary_backlight_dir,
+    detect_touchbar_variant, discover_primary_backlight_dir,
 };
 use pleamar_dfr_ipc::resolve_socket_path;
 use pleamar_dfrd::{DaemonConfig, DaemonEngine, spawn_prepare_for_sleep_listener};
@@ -28,6 +28,9 @@ fn print_help() {
          \t--socket-mode OCTAL  POSIX permissions for the Unix socket (default: 0666)\n\
          \t--simulator          Run with desktop SimulatorBackend instead of DRM/evdev/uinput\n\
          \t--snapshot PATH      PNG snapshot path when running with --simulator\n\
+         \t--touchbar-variant VARIANT\n\
+         \t                     Touch Bar variant to simulate with --simulator:\n\
+         \t                     auto (default), t1, t2_no_esc, t2_esc, apple_silicon\n\
          \t--no-pixel-shift     Disable periodic OLED pixel shift\n\
          \t--no-adaptive-brightness  Disable tracking primary screen backlight\n\
          \t--no-wake-on-keyboard     Do not keep OLED awake / wake on keyboard activity\n\
@@ -58,9 +61,11 @@ fn main() {
         auto_discover_primary_backlight: false,
         recovery: RecoveryConfig::default(),
         t2_recovery: None,
+        touchbar_variant: None,
         debug_touch: std::env::var_os("PLEAMAR_DFRD_DEBUG_TOUCH").is_some(),
     };
     let mut simulator_mode = false;
+    let mut variant_flag_used = false;
     let mut snapshot_path: Option<PathBuf> = None;
     let mut display_orientation: Option<Orientation> = None;
     let mut touch_orientation: Option<Orientation> = None;
@@ -117,6 +122,25 @@ fn main() {
             "--touch-orientation" => {
                 touch_orientation = Some(parse_orientation_arg(args.next(), "--touch-orientation"));
             }
+            "--touchbar-variant" => {
+                variant_flag_used = true;
+                let val = args.next().unwrap_or_else(|| {
+                    eprintln!(
+                        "--touchbar-variant requires auto, t1, t2_no_esc, t2_esc, or apple_silicon"
+                    );
+                    std::process::exit(2);
+                });
+                cfg.touchbar_variant = if val.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    Some(TouchbarVariant::parse(&val).unwrap_or_else(|| {
+                        eprintln!(
+                            "invalid --touchbar-variant '{val}' (expected auto, t1, t2_no_esc, t2_esc, or apple_silicon)"
+                        );
+                        std::process::exit(2);
+                    }))
+                };
+            }
             "--debug-touch" => cfg.debug_touch = true,
             "-h" | "--help" => {
                 print_help();
@@ -133,15 +157,22 @@ fn main() {
         }
     }
 
+    if !simulator_mode && variant_flag_used {
+        eprintln!("--touchbar-variant is only supported with --simulator");
+        std::process::exit(2);
+    }
+
     let backends = if simulator_mode {
+        let sim_variant = cfg
+            .touchbar_variant
+            .or_else(detect_touchbar_variant)
+            .unwrap_or(TouchbarVariant::T2NoEsc);
+        cfg.touchbar_variant = Some(sim_variant);
+        let mut sim_geom = sim_variant.default_geometry();
+        sim_geom.native_orientation = display_orientation.unwrap_or(Orientation::Deg270);
         let sim = Arc::new(Mutex::new(
             SimulatorBackend::new(SimulatorConfig {
-                geometry: DisplayGeometry {
-                    logical_width: 2170,
-                    logical_height: 60,
-                    native_orientation: Orientation::Deg270,
-                    pixel_format: PixelFormat::Xrgb8888,
-                },
+                geometry: sim_geom,
                 snapshot_path,
                 auto_snapshot: true,
                 initial_brightness: 1.0,
@@ -247,8 +278,15 @@ fn main() {
 
     let stop = install_signal_handler();
     println!(
-        "pleamar-dfrd · listening on {}",
-        engine.socket_path().display()
+        "pleamar-dfrd · listening on {} (variant={} via {}, esc={})",
+        engine.socket_path().display(),
+        engine.touchbar_variant().as_str(),
+        engine.variant_source().as_str(),
+        if engine.has_physical_esc() {
+            "physical"
+        } else {
+            "virtual"
+        }
     );
     engine.run(&stop);
 }

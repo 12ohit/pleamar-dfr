@@ -1,8 +1,8 @@
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyAction, KeyCode,
     KeyEmitter, LoggedKeyEvent, Orientation, PixelFormat, PixelShiftConfig, SimulatorBackend,
-    SimulatorConfig, TouchEvent, TouchInputBackend, TouchPhase, render_default_test_strip,
-    transform_frame_to_vec,
+    SimulatorConfig, TouchEvent, TouchInputBackend, TouchPhase, TouchbarVariant,
+    render_default_test_strip, transform_frame_to_vec,
 };
 use pleamar_dfr_hw::{HardwareState, OledPowerConfig, RecoveryConfig, T2RecoveryConfig};
 use pleamar_dfr_ipc::{IpcClient, IpcDisplay, IpcTouch};
@@ -89,6 +89,71 @@ fn fallback_strip_matches_default_theme_and_emits_keys() {
 }
 
 #[test]
+fn fallback_strip_hides_esc_when_physical_esc_present() {
+    let asahi = DisplayGeometry::apple_silicon_2008x64();
+    let sim = Arc::new(Mutex::new(
+        SimulatorBackend::new(SimulatorConfig {
+            geometry: asahi,
+            ..Default::default()
+        })
+        .unwrap(),
+    ));
+    let mut strip = FallbackStrip::new(asahi.logical_width, asahi.logical_height);
+    assert!(!strip.show_esc());
+    let rendered = strip.render_rgba();
+    assert_eq!(rendered.len(), asahi.logical_byte_len());
+
+    let mut keys = SharedSim(sim.clone());
+    for k in 0..12 {
+        let cx = 91.0 + k as f32 * 166.0;
+        let nx = cx / asahi.logical_width as f32;
+        assert!(strip.handle_touch(
+            TouchEvent::from_normalized(0, TouchPhase::Down, nx, 0.5, asahi, 10),
+            &mut keys,
+            None,
+        ));
+        assert!(strip.handle_touch(
+            TouchEvent::from_normalized(0, TouchPhase::Up, nx, 0.5, asahi, 20),
+            &mut keys,
+            None,
+        ));
+    }
+
+    let expected: Vec<LoggedKeyEvent> = (1..=12)
+        .map(KeyCode::Function)
+        .map(|key| LoggedKeyEvent {
+            key,
+            action: KeyAction::Tap,
+        })
+        .collect();
+    assert_eq!(sim.lock().unwrap().key_log(), expected.as_slice());
+
+    // Explicit `show_esc = false` on 2170x60 (e.g. MacBookPro16,x) also omits Esc cleanly.
+    let intel = DisplayGeometry::macbook_intel_2170x60();
+    let mut strip_2170 = FallbackStrip::with_esc(intel.logical_width, intel.logical_height, false);
+    assert!(!strip_2170.show_esc());
+    let sx = 2170.0 / 2008.0;
+    let nx0 = (91.0 * sx) / 2170.0;
+    assert!(strip_2170.handle_touch(
+        TouchEvent::from_normalized(0, TouchPhase::Down, nx0, 0.5, intel, 30),
+        &mut keys,
+        None,
+    ));
+    assert!(strip_2170.handle_touch(
+        TouchEvent::from_normalized(0, TouchPhase::Up, nx0, 0.5, intel, 40),
+        &mut keys,
+        None,
+    ));
+    assert_eq!(
+        sim.lock().unwrap().key_log().last().copied(),
+        Some(LoggedKeyEvent {
+            key: KeyCode::Function(1),
+            action: KeyAction::Tap
+        })
+    );
+}
+
+#[test]
 fn daemon_engine_fallback_ipc_pixel_shift_and_oled_power() {
     let sock = std::env::temp_dir().join(format!("pleamar-dfrd-test-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&sock);
@@ -132,6 +197,7 @@ fn daemon_engine_fallback_ipc_pixel_shift_and_oled_power() {
                 active_brightness: 1.0,
             },
             poll_interval: Duration::from_millis(2),
+            touchbar_variant: Some(TouchbarVariant::T2NoEsc),
             ..Default::default()
         },
         Box::new(SharedSim(sim.clone())),
@@ -604,4 +670,74 @@ fn daemon_engine_handles_dormant_boot_prepare_for_sleep_and_disconnect_recovery(
     assert_eq!(sim.lock().unwrap().logical_rgba(), expected_rgba.as_slice());
 
     let _ = std::fs::remove_dir_all(&sysfs_root);
+}
+
+#[test]
+fn daemon_engine_hides_esc_and_advertises_physical_esc_when_present() {
+    let sock =
+        std::env::temp_dir().join(format!("pleamar-dfrd-phys-esc-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&sock);
+
+    let geom = DisplayGeometry::apple_silicon_2008x64();
+    let sim = Arc::new(Mutex::new(
+        SimulatorBackend::new(SimulatorConfig {
+            geometry: geom,
+            snapshot_path: None,
+            auto_snapshot: false,
+            initial_brightness: 1.0,
+            verbose: false,
+        })
+        .unwrap(),
+    ));
+
+    let mut engine = DaemonEngine::new(
+        DaemonConfig {
+            socket_path: sock.clone(),
+            socket_mode: 0o660,
+            pixel_shift: PixelShiftConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            poll_interval: Duration::from_millis(2),
+            touchbar_variant: Some(TouchbarVariant::AppleSilicon),
+            ..Default::default()
+        },
+        Box::new(SharedSim(sim.clone())),
+        Box::new(SharedSim(sim.clone())),
+        Some(Box::new(SharedSim(sim.clone()))),
+        Box::new(SharedSim(sim.clone())),
+    )
+    .unwrap();
+    assert_eq!(engine.touchbar_variant(), TouchbarVariant::AppleSilicon);
+    assert!(engine.has_physical_esc());
+
+    // Tapping the leftmost button on fallback strip emits F1 (not Esc).
+    {
+        let mut s = sim.lock().unwrap();
+        s.push_logical_touch(0, TouchPhase::Down, 91.0, 32.0, 10);
+        s.push_logical_touch(0, TouchPhase::Up, 91.0, 32.0, 20);
+    }
+    let t0 = Instant::now();
+    engine.step(t0);
+    assert_eq!(
+        sim.lock().unwrap().key_log(),
+        &[LoggedKeyEvent {
+            key: KeyCode::Function(1),
+            action: KeyAction::Tap,
+        }]
+    );
+
+    // Connected IPC client receives `has_physical_esc == true` in Hello handshake.
+    let client = std::thread::scope(|s| {
+        let h = s.spawn(|| IpcClient::connect(&sock).unwrap());
+        while !engine.has_client() {
+            engine.step(t0 + Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        h.join().unwrap()
+    });
+    assert_eq!(client.touchbar_variant(), TouchbarVariant::AppleSilicon);
+    assert!(client.has_physical_esc());
+    drop(client);
+    let _ = std::fs::remove_file(&sock);
 }

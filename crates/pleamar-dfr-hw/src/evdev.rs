@@ -378,6 +378,7 @@ impl MtStateMachine {
 struct EvdevActive {
     device_path: PathBuf,
     device_name: String,
+    product_id: (u16, u16),
     fd: OwnedFd,
     grabbed: bool,
     mt: MtStateMachine,
@@ -456,6 +457,12 @@ impl EvdevTouchBackend {
         self.active.as_ref().map(|a| a.mt.touch_orientation)
     }
 
+    /// Returns the USB/HID `(vendor, product)` ID when active.
+    #[must_use]
+    pub fn product_id(&self) -> Option<(u16, u16)> {
+        self.active.as_ref().map(|a| a.product_id)
+    }
+
     /// Returns whether `EVIOCGRAB` is currently acquired on the input device.
     #[must_use]
     pub fn is_grabbed(&self) -> bool {
@@ -524,6 +531,7 @@ impl EvdevTouchBackend {
                 mt: MtStateMachine::with_orientation(bounds, config.geometry, touch_orientation),
                 device_path: path,
                 device_name: name,
+                product_id: (id.vendor, id.product),
                 fd,
                 grabbed,
             });
@@ -551,6 +559,10 @@ impl TouchInputBackend for EvdevTouchBackend {
 
     fn set_display_geometry(&mut self, geometry: DisplayGeometry) {
         self.set_display_geometry(geometry);
+    }
+
+    fn product_id(&self) -> Option<(u16, u16)> {
+        self.product_id()
     }
 
     fn poll_events(&mut self, out: &mut Vec<TouchEvent>) -> pleamar_dfr_hal::Result<usize> {

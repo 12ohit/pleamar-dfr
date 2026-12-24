@@ -6,13 +6,14 @@ use crate::fallback::FallbackStrip;
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyEmitter,
     Orientation, PixelFormat, PixelShiftConfig, PixelShiftManager, TouchEvent, TouchInputBackend,
-    TouchPhase, apply_pixel_shift, transform_frame,
+    TouchPhase, TouchbarVariant, apply_pixel_shift, transform_frame,
 };
 use pleamar_dfr_hw::backlight::BacklightConfig;
 use pleamar_dfr_hw::{
     HardwareState, KeyboardMonitor, OledPowerConfig, OledPowerManager, OledPowerState,
     RecoveryAction, RecoveryConfig, RecoverySupervisor, T2RecoveryConfig, T2RecoveryOutcome,
-    discover_primary_backlight_dir, read_backlight_level, recover_t2_touchbar,
+    VariantSource, detect_touchbar_variant_with_source, discover_primary_backlight_dir,
+    read_backlight_level, recover_t2_touchbar, resolve_touchbar_variant_with_source,
 };
 use pleamar_dfr_ipc::IpcError;
 use pleamar_dfr_ipc::protocol::{ClientMessage, DaemonMessage, FrameAccumulator, PROTOCOL_VERSION};
@@ -54,6 +55,8 @@ pub struct DaemonConfig {
     pub recovery: RecoveryConfig,
     /// Optional pure-Rust Intel T2 (`05ac:8302`) USB / `appletbdrm` recovery config.
     pub t2_recovery: Option<T2RecoveryConfig>,
+    /// Override Touch Bar hardware variant (`None` = auto-detect from DMI/DT/DRM/geometry).
+    pub touchbar_variant: Option<TouchbarVariant>,
     /// Log touch events received from HAL and forwarded to clients / fallback.
     pub debug_touch: bool,
 }
@@ -74,6 +77,7 @@ impl Default for DaemonConfig {
             auto_discover_primary_backlight: false,
             recovery: RecoveryConfig::default(),
             t2_recovery: None,
+            touchbar_variant: None,
             debug_touch: false,
         }
     }
@@ -89,6 +93,8 @@ pub struct DaemonEngine {
     keys: Box<dyn KeyEmitter>,
     listener: UnixListener,
     client: Option<ClientConn>,
+    touchbar_variant: TouchbarVariant,
+    variant_source: VariantSource,
     fallback: FallbackStrip,
     pixel_shift: PixelShiftManager,
     oled_power: OledPowerManager,
@@ -137,16 +143,35 @@ impl DaemonEngine {
         );
 
         let geometry = display.geometry();
+        let backends_ready = display.is_active() && touch.is_active();
+        let (touchbar_variant, variant_source) = resolve_touchbar_variant_with_source(
+            config.touchbar_variant,
+            detect_touchbar_variant_with_source(),
+            display.driver_name(),
+            touch.product_id(),
+            geometry,
+        );
+        if variant_source == VariantSource::GeometryFallback && backends_ready {
+            eprintln!(
+                "pleamar-dfrd: warning: Touch Bar variant fell back to geometry heuristic ({}); DMI/DT/USB IDs did not identify a known model",
+                touchbar_variant.as_str()
+            );
+        }
         let now = Instant::now();
         let phys_len = geometry.physical_byte_len();
-        let backends_ready = display.is_active() && touch.is_active();
         let recovery = if backends_ready {
             RecoverySupervisor::new(config.recovery.clone())
         } else {
             RecoverySupervisor::new_recovering(config.recovery.clone(), now)
         };
         let mut engine = Self {
-            fallback: FallbackStrip::new(geometry.logical_width, geometry.logical_height),
+            touchbar_variant,
+            variant_source,
+            fallback: FallbackStrip::with_esc(
+                geometry.logical_width,
+                geometry.logical_height,
+                !touchbar_variant.has_physical_esc(),
+            ),
             pixel_shift: PixelShiftManager::new(config.pixel_shift.clone(), now),
             oled_power: OledPowerManager::new(config.oled_power.clone(), now),
             recovery,
@@ -221,6 +246,24 @@ impl DaemonEngine {
     #[must_use]
     pub fn has_client(&self) -> bool {
         self.client.is_some()
+    }
+
+    /// Returns the resolved Touch Bar hardware variant.
+    #[must_use]
+    pub fn touchbar_variant(&self) -> TouchbarVariant {
+        self.touchbar_variant
+    }
+
+    /// Returns which signal determined [`Self::touchbar_variant`].
+    #[must_use]
+    pub fn variant_source(&self) -> VariantSource {
+        self.variant_source
+    }
+
+    /// Returns whether the runtime detected (or was configured with) a physical Escape key.
+    #[must_use]
+    pub fn has_physical_esc(&self) -> bool {
+        self.touchbar_variant.has_physical_esc()
     }
 
     /// Returns the current OLED pixel shift `(dx, dy)` in logical coordinates.
@@ -340,9 +383,9 @@ impl DaemonEngine {
         }
 
         let new_geom = self.display.geometry();
-        if new_geom != self.geometry {
+        let geom_changed = new_geom != self.geometry;
+        if geom_changed {
             self.geometry = new_geom;
-            self.fallback = FallbackStrip::new(new_geom.logical_width, new_geom.logical_height);
             let phys_len = new_geom.physical_byte_len();
             self.shifted_scratch.resize(phys_len, 0);
             self.fallback_phys_scratch.resize(phys_len, 0);
@@ -358,6 +401,33 @@ impl DaemonEngine {
             self.force_usb_cycle_next = true;
             let _ = self.recovery.mark_attempt_failed(now);
             return;
+        }
+
+        let (new_variant, new_source) = resolve_touchbar_variant_with_source(
+            self.config.touchbar_variant,
+            detect_touchbar_variant_with_source(),
+            self.display.driver_name(),
+            self.touch.product_id(),
+            new_geom,
+        );
+        self.variant_source = new_source;
+        let variant_changed = new_variant != self.touchbar_variant;
+        if variant_changed {
+            self.touchbar_variant = new_variant;
+            self.client = None;
+        }
+        if geom_changed || variant_changed {
+            self.fallback = FallbackStrip::with_esc(
+                new_geom.logical_width,
+                new_geom.logical_height,
+                !new_variant.has_physical_esc(),
+            );
+        }
+        if new_source == VariantSource::GeometryFallback {
+            eprintln!(
+                "pleamar-dfrd: warning: Touch Bar variant fell back to geometry heuristic ({}); DMI/DT/USB IDs did not identify a known model",
+                new_variant.as_str()
+            );
         }
 
         if let Some(bl) = self.backlight.as_deref_mut() {
@@ -499,6 +569,7 @@ impl DaemonEngine {
                         geometry: self.geometry,
                         brightness,
                         blanked,
+                        variant: self.touchbar_variant,
                     };
                     if hello.write_to(&mut stream).is_err() {
                         continue;

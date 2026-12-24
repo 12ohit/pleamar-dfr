@@ -22,8 +22,13 @@ pub use evdev::{
     matches_touchbar_input,
 };
 pub use keyboard::{
-    KeyboardActivity, KeyboardMonitor, KeyboardStateTracker, matches_keyboard_input,
-    matches_pointer_input,
+    KeyboardActivity, KeyboardMonitor, KeyboardStateTracker, VariantSource, detect_physical_esc,
+    detect_physical_esc_in, detect_touchbar_variant, detect_touchbar_variant_for_dmi,
+    detect_touchbar_variant_for_dt_compatible, detect_touchbar_variant_in,
+    detect_touchbar_variant_in_with_source, detect_touchbar_variant_with_source,
+    detect_usb_touchbar_id_in, has_physical_esc_for_dmi, has_physical_esc_for_dt_compatible,
+    matches_keyboard_input, matches_pointer_input, resolve_has_physical_esc,
+    resolve_touchbar_variant, resolve_touchbar_variant_with_source,
 };
 pub use recovery::{
     HardwareState, RecoveryAction, RecoveryConfig, RecoverySupervisor, T2RecoveryConfig,

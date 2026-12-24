@@ -4,7 +4,7 @@ use crate::protocol::{ClientMessage, DaemonMessage, PROTOCOL_VERSION};
 use crate::{IpcError, Result};
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyAction, KeyCode,
-    KeyEmitter, TouchEvent, TouchInputBackend,
+    KeyEmitter, TouchEvent, TouchInputBackend, TouchbarVariant,
 };
 use std::collections::VecDeque;
 use std::net::Shutdown;
@@ -24,6 +24,7 @@ struct IpcSharedState {
 /// Connected client session to `pleamar-dfrd`, exposing HAL trait adapters.
 pub struct IpcClient {
     geometry: DisplayGeometry,
+    variant: TouchbarVariant,
     writer: Mutex<UnixStream>,
     state: Arc<IpcSharedState>,
 }
@@ -42,13 +43,14 @@ impl IpcClient {
     pub fn connect(socket_path: &Path) -> Result<Arc<Self>> {
         let mut stream = UnixStream::connect(socket_path)?;
         let hello = DaemonMessage::read_from(&mut stream)?;
-        let (version, geometry, brightness, blanked) = match hello {
+        let (version, geometry, brightness, blanked, variant) = match hello {
             DaemonMessage::Hello {
                 version,
                 geometry,
                 brightness,
                 blanked,
-            } => (version, geometry, brightness, blanked),
+                variant,
+            } => (version, geometry, brightness, blanked, variant),
             other => {
                 return Err(IpcError::Protocol(format!(
                     "expected Hello handshake, got {other:?}"
@@ -106,6 +108,7 @@ impl IpcClient {
 
         Ok(Arc::new(Self {
             geometry,
+            variant,
             writer: Mutex::new(stream),
             state,
         }))
@@ -115,6 +118,18 @@ impl IpcClient {
     #[must_use]
     pub fn geometry(&self) -> DisplayGeometry {
         self.geometry
+    }
+
+    /// Returns the Touch Bar hardware variant advertised by `pleamar-dfrd`.
+    #[must_use]
+    pub fn touchbar_variant(&self) -> TouchbarVariant {
+        self.variant
+    }
+
+    /// Returns whether the host MacBook has a physical Escape key as advertised by `pleamar-dfrd`.
+    #[must_use]
+    pub fn has_physical_esc(&self) -> bool {
+        self.variant.has_physical_esc()
     }
 
     /// Returns `true` if the daemon closed the connection.

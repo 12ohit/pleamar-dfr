@@ -8,7 +8,7 @@ pub use host::{
     print_grammar, print_upstream_docs, rotate_dirty_rect, run_scene, validate_scene,
 };
 
-use pleamar_dfr_hal::HalError;
+use pleamar_dfr_hal::{HalError, TouchbarVariant};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -39,6 +39,9 @@ pub struct RenderConfig {
     pub touch_poll_interval: Duration,
     /// Optional hardware `Fn` key change watcher updating `fact fn_held` in Pleamar.
     pub fn_state_source: Option<FnStateSource>,
+    /// Optional runtime Touch Bar hardware variant (updating `fact touchbar_variant` and
+    /// `fact has_physical_esc` in Pleamar). When `None`, inferred from display geometry.
+    pub touchbar_variant: Option<TouchbarVariant>,
 }
 
 impl fmt::Debug for RenderConfig {
@@ -53,6 +56,7 @@ impl fmt::Debug for RenderConfig {
             .field("action_prefix", &self.action_prefix)
             .field("touch_poll_interval", &self.touch_poll_interval)
             .field("has_fn_state_source", &self.fn_state_source.is_some())
+            .field("touchbar_variant", &self.touchbar_variant)
             .finish()
     }
 }
@@ -71,6 +75,7 @@ impl RenderConfig {
             action_prefix: "dfr_".to_owned(),
             touch_poll_interval: Duration::from_millis(4),
             fn_state_source: None,
+            touchbar_variant: None,
         }
     }
 }

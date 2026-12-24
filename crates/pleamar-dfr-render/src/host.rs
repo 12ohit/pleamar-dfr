@@ -6,7 +6,7 @@ use pleamar::scene::{Surface, ToRender};
 use pleamar::{Frames, NewSheet, Platform, PlatformWindow, Target, View, wgpu};
 use pleamar_dfr_hal::{
     DisplayBackend, DisplayGeometry, FrameSlice, KeyAction, KeyCode, KeyEmitter, Orientation,
-    PixelFormat, TouchEvent, TouchInputBackend, TouchPhase, transform_frame,
+    PixelFormat, TouchEvent, TouchInputBackend, TouchPhase, TouchbarVariant, transform_frame,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -137,6 +137,7 @@ pub fn run_scene(
         config.action_prefix,
         config.touch_poll_interval,
         config.fn_state_source,
+        config.touchbar_variant,
         shutdown,
     );
     pleamar::provide_platform(Box::new(platform));
@@ -154,6 +155,7 @@ pub struct DfrPlatform {
     action_prefix: String,
     touch_poll_interval: Duration,
     fn_state_source: Option<FnStateSource>,
+    touchbar_variant: Option<TouchbarVariant>,
     shutdown: RenderShutdown,
 }
 
@@ -170,6 +172,7 @@ impl DfrPlatform {
         action_prefix: String,
         touch_poll_interval: Duration,
         fn_state_source: Option<FnStateSource>,
+        touchbar_variant: Option<TouchbarVariant>,
         shutdown: RenderShutdown,
     ) -> Self {
         Self {
@@ -181,6 +184,7 @@ impl DfrPlatform {
             action_prefix,
             touch_poll_interval,
             fn_state_source,
+            touchbar_variant,
             shutdown,
         }
     }
@@ -228,6 +232,30 @@ impl Platform for DfrPlatform {
                 ),
             },
         })));
+
+        let fallback_variant = if geometry.logical_width < 2170 {
+            if geometry.logical_height >= 64 {
+                TouchbarVariant::AppleSilicon
+            } else {
+                TouchbarVariant::T2Esc
+            }
+        } else {
+            TouchbarVariant::T2NoEsc
+        };
+        let variant = self.touchbar_variant.unwrap_or(fallback_variant);
+        let _ = to_render.send(ToRender::ExternalFact(
+            "touchbar_variant",
+            variant.as_str().to_owned(),
+        ));
+        let _ = to_render.send(ToRender::ExternalFact(
+            "has_physical_esc",
+            if variant.has_physical_esc() {
+                "true"
+            } else {
+                "false"
+            }
+            .to_owned(),
+        ));
 
         if let Some(emitter) = self.key_emitter.clone() {
             spawn_action_watcher(

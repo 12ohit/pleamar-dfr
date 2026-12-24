@@ -1,6 +1,6 @@
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, KeyAction, KeyCode, KeyEmitter,
-    Orientation, PixelFormat, TouchEvent, TouchInputBackend, TouchPhase,
+    Orientation, PixelFormat, TouchEvent, TouchInputBackend, TouchPhase, TouchbarVariant,
 };
 use pleamar_dfr_ipc::protocol::{ClientMessage, DaemonMessage, PROTOCOL_VERSION};
 use pleamar_dfr_ipc::{IpcBacklight, IpcClient, IpcDisplay, IpcError, IpcKeys, IpcTouch};
@@ -17,6 +17,7 @@ fn protocol_round_trips_all_message_variants() {
             geometry: geom,
             brightness: 0.75,
             blanked: false,
+            variant: TouchbarVariant::T2NoEsc,
         },
         DaemonMessage::Touch(TouchEvent::from_normalized(
             1,
@@ -94,6 +95,7 @@ fn ipc_client_hal_adapters_round_trip_over_unix_socket() {
             geometry: geom,
             brightness: 0.8,
             blanked: false,
+            variant: TouchbarVariant::AppleSilicon,
         }
         .write_to(&mut stream)
         .unwrap();
@@ -136,6 +138,8 @@ fn ipc_client_hal_adapters_round_trip_over_unix_socket() {
     });
 
     let client = IpcClient::connect(&sock).unwrap();
+    assert_eq!(client.touchbar_variant(), TouchbarVariant::AppleSilicon);
+    assert!(client.has_physical_esc());
     let mut disp = IpcDisplay(client.clone());
     let mut touch = IpcTouch(client.clone());
     let mut keys = IpcKeys(client.clone());

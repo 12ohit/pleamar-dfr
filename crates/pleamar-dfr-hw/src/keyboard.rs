@@ -4,11 +4,278 @@
 use crate::evdev::{EvdevConfig, RawInputEvent, enumerate_event_devices};
 use crate::ioctl::{ioc, ior};
 use crate::{HwError, Result};
+use pleamar_dfr_hal::{DisplayGeometry, TouchbarVariant};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+
+const DEFAULT_DMI_PRODUCT_NAME: &str = "/sys/class/dmi/id/product_name";
+const DEFAULT_DT_BASE_DIRS: &[&str] = &["/sys/firmware/devicetree/base", "/proc/device-tree"];
+const DEFAULT_USB_DEVICES_ROOT: &str = "/sys/bus/usb/devices";
+
+/// Signal source that determined the active [`TouchbarVariant`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VariantSource {
+    /// Explicit override (e.g. `pleamar-dfrd --simulator --touchbar-variant ...`).
+    Override,
+    /// x86 SMBIOS DMI `/sys/class/dmi/id/product_name`.
+    Dmi,
+    /// ARM/Apple Silicon Device Tree `compatible` or `model`.
+    DeviceTree,
+    /// Kernel DRM driver (`adp` / `appletbdrm`) and/or USB Touch Bar ID (`05ac:8600` / `05ac:8302`).
+    DrmAndUsb,
+    /// Fail-safe fallback from logical display dimensions alone.
+    GeometryFallback,
+}
+
+impl VariantSource {
+    /// Short identifier for startup diagnostics and logs.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Override => "override",
+            Self::Dmi => "dmi",
+            Self::DeviceTree => "device-tree",
+            Self::DrmAndUsb => "drm+usb",
+            Self::GeometryFallback => "geometry-fallback",
+        }
+    }
+}
+
+/// Identifies the Touch Bar hardware variant from an x86 DMI `product_name`,
+/// returning `None` for non-Touch-Bar or unrecognised machines.
+#[must_use]
+pub fn detect_touchbar_variant_for_dmi(product_name: &str) -> Option<TouchbarVariant> {
+    let trimmed = product_name.trim();
+    if let Some(rest) = trimmed.strip_prefix("MacBookPro")
+        && let Some((major_s, minor_s)) = rest.split_once(',')
+        && let (Ok(major), Ok(minor)) = (major_s.parse::<u32>(), minor_s.parse::<u32>())
+    {
+        return match major {
+            // MacBookPro13,1 & 14,1 lack a Touch Bar; 13,2/13,3/14,2/14,3 are Intel T1 Touch Bar.
+            13 | 14 if minor >= 2 => Some(TouchbarVariant::T1),
+            15 => Some(TouchbarVariant::T2NoEsc),
+            16 => Some(TouchbarVariant::T2Esc),
+            17.. => Some(TouchbarVariant::AppleSilicon),
+            _ => None,
+        };
+    }
+    if let Some(rest) = trimmed.strip_prefix("Mac")
+        && let Some((major_s, minor_s)) = rest.split_once(',')
+        && let (Ok(major), Ok(_)) = (major_s.parse::<u32>(), minor_s.parse::<u32>())
+        && major >= 14
+    {
+        return Some(TouchbarVariant::AppleSilicon);
+    }
+    None
+}
+
+/// Identifies the Touch Bar hardware variant from a Linux Device Tree `compatible`
+/// (`NUL`-delimited) property.
+#[must_use]
+pub fn detect_touchbar_variant_for_dt_compatible(compatible_raw: &[u8]) -> Option<TouchbarVariant> {
+    for entry in compatible_raw.split(|&b| b == 0) {
+        let Ok(s) = std::str::from_utf8(entry) else {
+            continue;
+        };
+        if s.trim().starts_with("apple,") {
+            return Some(TouchbarVariant::AppleSilicon);
+        }
+    }
+    None
+}
+
+/// Detects the Touch Bar hardware variant at runtime from Linux DMI / Device Tree sysfs.
+#[must_use]
+pub fn detect_touchbar_variant() -> Option<TouchbarVariant> {
+    detect_touchbar_variant_with_source().map(|(v, _)| v)
+}
+
+/// Detects the Touch Bar hardware variant and its [`VariantSource`] from DMI / Device Tree sysfs.
+#[must_use]
+pub fn detect_touchbar_variant_with_source() -> Option<(TouchbarVariant, VariantSource)> {
+    let dt_dirs: Vec<&Path> = DEFAULT_DT_BASE_DIRS.iter().map(Path::new).collect();
+    detect_touchbar_variant_in_with_source(Path::new(DEFAULT_DMI_PRODUCT_NAME), &dt_dirs)
+}
+
+/// Testable version of [`detect_touchbar_variant`] reading custom DMI and Device Tree paths.
+#[must_use]
+pub fn detect_touchbar_variant_in(
+    dmi_product_path: &Path,
+    dt_base_dirs: &[&Path],
+) -> Option<TouchbarVariant> {
+    detect_touchbar_variant_in_with_source(dmi_product_path, dt_base_dirs).map(|(v, _)| v)
+}
+
+/// Testable version of [`detect_touchbar_variant_with_source`].
+#[must_use]
+pub fn detect_touchbar_variant_in_with_source(
+    dmi_product_path: &Path,
+    dt_base_dirs: &[&Path],
+) -> Option<(TouchbarVariant, VariantSource)> {
+    if let Ok(product) = std::fs::read_to_string(dmi_product_path)
+        && let Some(variant) = detect_touchbar_variant_for_dmi(&product)
+    {
+        return Some((variant, VariantSource::Dmi));
+    }
+    for dir in dt_base_dirs {
+        if let Ok(bytes) = std::fs::read(dir.join("compatible"))
+            && let Some(variant) = detect_touchbar_variant_for_dt_compatible(&bytes)
+        {
+            return Some((variant, VariantSource::DeviceTree));
+        }
+        if let Ok(model) = std::fs::read_to_string(dir.join("model"))
+            && let Some(variant) = detect_touchbar_variant_for_dmi(model.trim_end_matches('\0'))
+        {
+            return Some((variant, VariantSource::DeviceTree));
+        }
+    }
+    None
+}
+
+/// Scans `usb_devices_root` (e.g. `/sys/bus/usb/devices`) for Apple iBridge Touch Bar
+/// USB IDs (`05ac:8600` T1 or `05ac:8302` T2).
+#[must_use]
+pub fn detect_usb_touchbar_id_in(usb_devices_root: &Path) -> Option<(u16, u16)> {
+    let entries = std::fs::read_dir(usb_devices_root).ok()?;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Ok(vendor_s) = std::fs::read_to_string(dir.join("idVendor")) else {
+            continue;
+        };
+        let Ok(product_s) = std::fs::read_to_string(dir.join("idProduct")) else {
+            continue;
+        };
+        let Ok(vendor) = u16::from_str_radix(vendor_s.trim(), 16) else {
+            continue;
+        };
+        let Ok(product) = u16::from_str_radix(product_s.trim(), 16) else {
+            continue;
+        };
+        if vendor == 0x05ac && matches!(product, 0x8600 | 0x8302) {
+            return Some((vendor, product));
+        }
+    }
+    None
+}
+
+/// Resolves the active [`TouchbarVariant`] from an optional override, DMI/DT platform detection,
+/// optional DRM driver name (`"adp"` / `"appletbdrm"`), optional USB `(vendor, product)`,
+/// and panel geometry fallback (defaulting safely to `T2NoEsc` if all probes fail).
+#[must_use]
+pub fn resolve_touchbar_variant(
+    override_val: Option<TouchbarVariant>,
+    platform_detected: Option<TouchbarVariant>,
+    drm_driver: Option<&str>,
+    geometry: DisplayGeometry,
+) -> TouchbarVariant {
+    resolve_touchbar_variant_with_source(
+        override_val,
+        platform_detected.map(|v| (v, VariantSource::Dmi)),
+        drm_driver,
+        None,
+        geometry,
+    )
+    .0
+}
+
+/// Resolves the active [`TouchbarVariant`] along with the [`VariantSource`] that identified it.
+#[must_use]
+pub fn resolve_touchbar_variant_with_source(
+    override_val: Option<TouchbarVariant>,
+    platform_detected: Option<(TouchbarVariant, VariantSource)>,
+    drm_driver: Option<&str>,
+    usb_id: Option<(u16, u16)>,
+    geometry: DisplayGeometry,
+) -> (TouchbarVariant, VariantSource) {
+    if let Some(v) = override_val {
+        return (v, VariantSource::Override);
+    }
+    if let Some((v, src)) = platform_detected {
+        return (v, src);
+    }
+    if drm_driver.is_some_and(|d| d.trim().eq_ignore_ascii_case("adp")) {
+        return (TouchbarVariant::AppleSilicon, VariantSource::DrmAndUsb);
+    }
+    let effective_usb =
+        usb_id.or_else(|| detect_usb_touchbar_id_in(Path::new(DEFAULT_USB_DEVICES_ROOT)));
+    if let Some((0x05ac, product)) = effective_usb {
+        let variant = match product {
+            0x8600 => TouchbarVariant::T1,
+            0x8302 if geometry.logical_width < 2170 => TouchbarVariant::T2Esc,
+            0x8302 => TouchbarVariant::T2NoEsc,
+            _ => unreachable!(),
+        };
+        return (variant, VariantSource::DrmAndUsb);
+    }
+    let variant = if geometry.logical_width < 2170 {
+        if geometry.logical_height >= 64 {
+            TouchbarVariant::AppleSilicon
+        } else {
+            TouchbarVariant::T2Esc
+        }
+    } else {
+        // Fail-safe default when all probes fail: keep virtual Esc visible so the user
+        // is never left without an Escape key on models that lack a physical one.
+        TouchbarVariant::T2NoEsc
+    };
+    (variant, VariantSource::GeometryFallback)
+}
+
+/// Determines whether an x86 DMI `product_name` belongs to a MacBook model with (`Some(true)`)
+/// or without (`Some(false)`) a physical Escape key, returning `None` for unrecognised machines.
+#[must_use]
+pub fn has_physical_esc_for_dmi(product_name: &str) -> Option<bool> {
+    if let Some(variant) = detect_touchbar_variant_for_dmi(product_name) {
+        return Some(variant.has_physical_esc());
+    }
+    let trimmed = product_name.trim();
+    if matches!(trimmed, "MacBookPro13,1" | "MacBookPro14,1") {
+        return Some(true);
+    }
+    None
+}
+
+/// Determines whether a Linux Device Tree `compatible` property (`NUL`-delimited) identifies
+/// an Apple Silicon Mac (all of which have a physical Escape key).
+#[must_use]
+pub fn has_physical_esc_for_dt_compatible(compatible_raw: &[u8]) -> Option<bool> {
+    detect_touchbar_variant_for_dt_compatible(compatible_raw).map(TouchbarVariant::has_physical_esc)
+}
+
+/// Detects at runtime from Linux DMI / Device Tree sysfs whether this machine has a physical
+/// Escape key (`Some(true)`), lacks one (`Some(false)`), or cannot be identified (`None`).
+#[must_use]
+pub fn detect_physical_esc() -> Option<bool> {
+    let dt_dirs: Vec<&Path> = DEFAULT_DT_BASE_DIRS.iter().map(Path::new).collect();
+    detect_physical_esc_in(Path::new(DEFAULT_DMI_PRODUCT_NAME), &dt_dirs)
+}
+
+/// Testable version of [`detect_physical_esc`] reading custom DMI and Device Tree paths.
+#[must_use]
+pub fn detect_physical_esc_in(dmi_product_path: &Path, dt_base_dirs: &[&Path]) -> Option<bool> {
+    detect_touchbar_variant_in(dmi_product_path, dt_base_dirs)
+        .map(TouchbarVariant::has_physical_esc)
+}
+
+/// Resolves whether the host machine has a physical Escape key by combining an optional explicit
+/// override, runtime DMI/DT platform detection, and DRM panel geometry fallback.
+#[must_use]
+pub fn resolve_has_physical_esc(
+    override_val: Option<bool>,
+    platform_detected: Option<bool>,
+    geometry: DisplayGeometry,
+) -> bool {
+    if let Some(v) = override_val {
+        return v;
+    }
+    if let Some(v) = platform_detected {
+        return v;
+    }
+    resolve_touchbar_variant(None, None, None, geometry).has_physical_esc()
+}
 
 const EV_KEY: u16 = 0x01;
 const EV_REL: u16 = 0x02;

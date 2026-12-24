@@ -2,14 +2,16 @@
 //! when no user-session `pleamar-dfr` client is connected.
 //!
 //! Visuals, geometry, and key mappings match `themes/default/touchbar.plm`
-//! (`esc` + `F1–F12`).
+//! (`esc` + `F1–F12` when no physical Escape key exists, or `F1–F12` only when one does).
 
 use pleamar_dfr_hal::{BacklightBackend, KeyAction, KeyCode, KeyEmitter, TouchEvent, TouchPhase};
 
-const REF_WIDTH: f32 = 2170.0;
+const REF_WIDTH_WITH_ESC: f32 = 2170.0;
+const REF_WIDTH_NO_ESC: f32 = 2008.0;
 const REF_HEIGHT: f32 = 60.0;
 const ESC_CX: f32 = 89.0;
-const FIRST_KEY_CX: f32 = 255.0;
+const FIRST_KEY_CX_WITH_ESC: f32 = 255.0;
+const FIRST_KEY_CX_NO_ESC: f32 = 91.0;
 const KEY_PITCH: f32 = 166.0;
 const KEY_CY: f32 = 30.0;
 const KEY_W: f32 = 154.0;
@@ -32,24 +34,48 @@ struct FallbackButton {
     key: KeyCode,
 }
 
-/// Interactive fallback strip matching `themes/default/touchbar.plm` (`esc` + `F1–F12`).
+/// Interactive fallback strip matching `themes/default/touchbar.plm` (`esc` + `F1–F12`,
+/// or `F1–F12` only when a physical Escape key is present).
 #[derive(Debug)]
 pub struct FallbackStrip {
     width: u32,
     height: u32,
+    show_esc: bool,
     active_slot: Option<u32>,
     pressed_idx: Option<usize>,
 }
 
 impl FallbackStrip {
-    /// Creates a new [`FallbackStrip`] sized to logical Touch Bar dimensions.
+    /// Creates a new [`FallbackStrip`] sized to logical Touch Bar dimensions,
+    /// inferring Escape visibility from width (`>= 2170` shows `esc`).
     #[must_use]
     pub fn new(width: u32, height: u32) -> Self {
+        Self::with_esc(width, height, width >= 2170)
+    }
+
+    /// Creates a new [`FallbackStrip`] with explicit `show_esc` visibility.
+    #[must_use]
+    pub fn with_esc(width: u32, height: u32, show_esc: bool) -> Self {
         Self {
             width,
             height,
+            show_esc,
             active_slot: None,
             pressed_idx: None,
+        }
+    }
+
+    /// Returns whether the virtual `esc` button is rendered on this strip.
+    #[must_use]
+    pub fn show_esc(&self) -> bool {
+        self.show_esc
+    }
+
+    const fn ref_width(&self) -> f32 {
+        if self.show_esc {
+            REF_WIDTH_WITH_ESC
+        } else {
+            REF_WIDTH_NO_ESC
         }
     }
 
@@ -119,7 +145,7 @@ impl FallbackStrip {
             *p = BG_COLOR;
         }
 
-        let sx = self.width as f32 / REF_WIDTH;
+        let sx = self.width as f32 / self.ref_width();
         let sy = self.height as f32 / REF_HEIGHT;
         let s = sx.min(sy);
         let glyph_scale = ((2.0 * s).round() as u32).max(1);
@@ -160,17 +186,24 @@ impl FallbackStrip {
             "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
         ];
 
-        let sx = self.width as f32 / REF_WIDTH;
-        let mut out = Vec::with_capacity(13);
-        out.push(FallbackButton {
-            cx: ESC_CX,
-            x0: (ESC_CX - ZONE_HALF_W) * sx,
-            x1: (ESC_CX + ZONE_HALF_W) * sx,
-            label: "esc",
-            key: KeyCode::Esc,
-        });
+        let sx = self.width as f32 / self.ref_width();
+        let mut out = Vec::with_capacity(if self.show_esc { 13 } else { 12 });
+        if self.show_esc {
+            out.push(FallbackButton {
+                cx: ESC_CX,
+                x0: (ESC_CX - ZONE_HALF_W) * sx,
+                x1: (ESC_CX + ZONE_HALF_W) * sx,
+                label: "esc",
+                key: KeyCode::Esc,
+            });
+        }
+        let first_cx = if self.show_esc {
+            FIRST_KEY_CX_WITH_ESC
+        } else {
+            FIRST_KEY_CX_NO_ESC
+        };
         for (k, &label) in F_LABELS.iter().enumerate() {
-            let cx = FIRST_KEY_CX + k as f32 * KEY_PITCH;
+            let cx = first_cx + k as f32 * KEY_PITCH;
             out.push(FallbackButton {
                 cx,
                 x0: (cx - ZONE_HALF_W) * sx,

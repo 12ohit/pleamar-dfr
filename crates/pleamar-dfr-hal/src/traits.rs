@@ -24,6 +24,11 @@ pub trait DisplayBackend: Send {
     /// Reports logical dimensions, native panel orientation, and expected pixel format.
     fn geometry(&self) -> DisplayGeometry;
 
+    /// Optional kernel DRM driver name (e.g. `"appletbdrm"`, `"adp"`).
+    fn driver_name(&self) -> Option<&str> {
+        None
+    }
+
     /// Presents a pixel buffer to the display backend.
     fn present_frame(&mut self, frame: FrameSlice<'_>) -> Result<()>;
 
@@ -124,6 +129,11 @@ pub trait TouchInputBackend: Send {
 
     /// Updates the display geometry used to un-rotate physical touch coordinates.
     fn set_display_geometry(&mut self, _geometry: DisplayGeometry) {}
+
+    /// Optional USB/HID `(vendor_id, product_id)` of the attached touch digitizer.
+    fn product_id(&self) -> Option<(u16, u16)> {
+        None
+    }
 }
 
 /// OLED backlight brightness and blanking control (`/sys/class/backlight` or simulator).

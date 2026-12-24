@@ -223,6 +223,7 @@ fn main() {
     cfg.seconds = seconds;
     cfg.reduced_motion = reduced_motion;
     cfg.no_permissions = no_permissions;
+    cfg.touchbar_variant = Some(client.touchbar_variant());
     let fn_client = client;
     cfg.fn_state_source = Some(Arc::new(move || fn_client.take_fn_changed()));
 

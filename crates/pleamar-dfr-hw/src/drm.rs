@@ -504,6 +504,12 @@ impl DisplayBackend for DrmDisplayBackend {
         self.geometry
     }
 
+    fn driver_name(&self) -> Option<&str> {
+        self.active
+            .as_ref()
+            .map(|a| a.mode_info.driver_name.as_str())
+    }
+
     fn is_active(&self) -> bool {
         self.active.is_some()
     }

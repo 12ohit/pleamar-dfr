@@ -84,6 +84,61 @@ impl PixelFormat {
     }
 }
 
+/// Hardware family of a MacBook Touch Bar panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TouchbarVariant {
+    /// Intel MacBook Pro T1 (2016–2017, iBridge `05ac:8600`, `2170×60`, virtual Esc).
+    T1,
+    /// Intel MacBook Pro T2 Butterfly (2018–2019, iBridge `05ac:8302`, `2170×60`, virtual Esc).
+    #[default]
+    T2NoEsc,
+    /// Intel MacBook Pro T2 Magic Keyboard (2019 16" & 2020 13", `05ac:8302`, `2008×60`, physical Esc).
+    T2Esc,
+    /// Apple Silicon MacBook Pro M1/M2 (Asahi `adp` + `apple_z2`, `2008×64`, physical Esc).
+    AppleSilicon,
+}
+
+impl TouchbarVariant {
+    /// Canonical lowercase identifier exposed to `.plm` / Luau (`fact touchbar_variant`) and CLI flags.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::T1 => "t1",
+            Self::T2NoEsc => "t2_no_esc",
+            Self::T2Esc => "t2_esc",
+            Self::AppleSilicon => "apple_silicon",
+        }
+    }
+
+    /// Parses a variant name (case-insensitive, accepting underscores or hyphens).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "t1" => Some(Self::T1),
+            "t2_no_esc" | "t2-no-esc" => Some(Self::T2NoEsc),
+            "t2_esc" | "t2-esc" => Some(Self::T2Esc),
+            "apple_silicon" | "apple-silicon" => Some(Self::AppleSilicon),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when this MacBook hardware variant includes a physical Escape key.
+    #[must_use]
+    pub const fn has_physical_esc(self) -> bool {
+        matches!(self, Self::T2Esc | Self::AppleSilicon)
+    }
+
+    /// Returns the native [`DisplayGeometry`] preset for this Touch Bar variant.
+    #[must_use]
+    pub const fn default_geometry(self) -> DisplayGeometry {
+        match self {
+            Self::T1 | Self::T2NoEsc => DisplayGeometry::macbook_intel_2170x60(),
+            Self::T2Esc => DisplayGeometry::macbook_intel_2008x60(),
+            Self::AppleSilicon => DisplayGeometry::apple_silicon_2008x64(),
+        }
+    }
+}
+
 /// Physical and logical geometry of a Touch Bar display target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DisplayGeometry {
@@ -98,11 +153,22 @@ pub struct DisplayGeometry {
 }
 
 impl DisplayGeometry {
-    /// Standard Intel MacBook Pro (2016–2020 T1/T2) Touch Bar preset (`2170x60`, portrait panel `90°`).
+    /// Standard Intel MacBook Pro (2016–2019 T1/T2 Butterfly) Touch Bar preset (`2170x60`, portrait panel `90°`).
     #[must_use]
     pub const fn macbook_intel_2170x60() -> Self {
         Self {
             logical_width: 2170,
+            logical_height: 60,
+            native_orientation: Orientation::Deg90,
+            pixel_format: PixelFormat::Xrgb8888,
+        }
+    }
+
+    /// Intel MacBook Pro (2019 16" & 2020 13" T2 Magic Keyboard with physical Esc) preset (`2008x60`, portrait `90°`).
+    #[must_use]
+    pub const fn macbook_intel_2008x60() -> Self {
+        Self {
+            logical_width: 2008,
             logical_height: 60,
             native_orientation: Orientation::Deg90,
             pixel_format: PixelFormat::Xrgb8888,
