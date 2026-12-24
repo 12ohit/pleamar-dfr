@@ -1,7 +1,7 @@
 language 0.1
 
 scene TouchBar {
-    surface { size: 2170, 60 }
+    surface { size: full, full }
 
     permissions {
         services: "audio", "media"
@@ -18,8 +18,16 @@ scene TouchBar {
     // Outbound key bridge watched by pleamar-dfr-render
     text dfr_action = ""
 
-    // Layer state driven by hardware KEY_FN (false = Esc+Media, true = Esc+F1-F12)
+    // Layer state driven by hardware KEY_FN (false = Media, true = F1-F12)
     fact fn_held = false
+
+    // Runtime Touch Bar hardware variant and Escape-key capability set by pleamar-dfr / pleamar-dfrd:
+    // - t1:            Intel T1 (2016-2017, 2170x60, virtual Esc)
+    // - t2_no_esc:     Intel T2 Butterfly (2018-2019, 2170x60, virtual Esc)
+    // - t2_esc:        Intel T2 Magic Keyboard (2019 16" & 2020 13", 2008x60, physical Esc)
+    // - apple_silicon: Apple Silicon M1/M2 (Asahi, 2008x64, physical Esc)
+    fact touchbar_variant: t1 | t2_no_esc | t2_esc | apple_silicon = t2_no_esc
+    fact has_physical_esc = false
 
     // Live audio/media state for icon feedback
     fact media_playing = false
@@ -34,191 +42,222 @@ scene TouchBar {
     event fn_tap ->
     event fn_release ->
 
-    // True OLED black background
-    box { from: 0, 0; size: 2170, 60; color: bg }
+    // Responsive keycap geometry adapting to panel width/height and Esc visibility
+    let bar_w = screen.width
+    let bar_h = screen.height
+    let cy = bar_h * 0.5
+    let key_count = if(has_physical_esc, 12, 13)
+    let key_w = (bar_w - 24 - (key_count - 1) * 12) / key_count
+    let key_h = 44
+    let key_pitch = key_w + 12
+    let first_cx = 12 + key_w * 0.5
+    let zone_w = key_w + 8
+    let zone_h = bar_h + 4
+    let slot0 = if(has_physical_esc, 0, 1)
 
-    // ── Fixed Left Esc Button (cx = 89, present on both layers) ───────────
-    body {
-        color: mix(key_fill, key_pressed, max(esc.pressed, esc_pulse))
-        border: 1, key_border
-        box { at: 89, 30; size: 154 - 4 * esc.pressed, 44 - 2 * esc.pressed; corner: 10 }
+    // True OLED black background
+    box { from: 0, 0; size: bar_w, bar_h; color: bg }
+
+    // ── Optional Left Esc Button (hidden when a physical Esc key exists) ──
+    group {
+        size: bar_w, bar_h
+        show: not has_physical_esc
+
+        body {
+            color: mix(key_fill, key_pressed, max(esc.pressed, esc_pulse))
+            border: 1, key_border
+            box { at: first_cx, cy; size: key_w - 4 * esc.pressed, key_h - 2 * esc.pressed; corner: 10 }
+        }
+        text "esc" { at: first_cx, cy; anchor: center; size: 16; weight: 600; color: ink }
+        zone box esc { at: first_cx, cy; size: zone_w, zone_h; corner: 0; label: "Escape"; role: button }
+        on press esc { esc_pulse: 1 }
+        on release esc { esc_pulse: 0 }
     }
-    text "esc" { at: 89, 30; anchor: center; size: 16; weight: 600; color: ink }
-    zone box esc { at: 89, 30; size: 162, 64; corner: 0; label: "Escape"; role: button }
-    on press esc { esc_pulse: 1 }
-    on release esc { esc_pulse: 0 }
 
     // ── Main Layer (Default): 12 media buttons spaced equally ────────────
     group {
-        size: 2170, 60
+        size: bar_w, bar_h
         show: not fn_held
 
-        // 1. Display Brightness Down (cx = 255)
+        // 1. Display Brightness Down
+        let c0 = first_cx + (slot0 + 0) * key_pitch
         body {
             color: mix(key_fill, key_pressed, bright_down.pressed)
             border: 1, key_border
-            box { at: 255, 30; size: 154 - 4 * bright_down.pressed, 44 - 2 * bright_down.pressed; corner: 10 }
+            box { at: c0, cy; size: key_w - 4 * bright_down.pressed, key_h - 2 * bright_down.pressed; corner: 10 }
         }
-        arc { at: 255, 30; radius: 4; span: 360deg; width: 1.8; color: ink }
-        line { from: 255, 21.5; to: 255, 23.5; width: 1.8; color: ink }
-        line { from: 255, 36.5; to: 255, 38.5; width: 1.8; color: ink }
-        line { from: 246.5, 30; to: 248.5, 30; width: 1.8; color: ink }
-        line { from: 261.5, 30; to: 263.5, 30; width: 1.8; color: ink }
-        line { from: 249, 24; to: 250.4, 25.4; width: 1.8; color: ink }
-        line { from: 261, 24; to: 259.6, 25.4; width: 1.8; color: ink }
-        line { from: 249, 36; to: 250.4, 34.6; width: 1.8; color: ink }
-        line { from: 261, 36; to: 259.6, 34.6; width: 1.8; color: ink }
-        zone box bright_down { at: 255, 30; size: 162, 64; corner: 0; label: "Brightness down"; role: button }
+        arc { at: c0, cy; radius: 4; span: 360deg; width: 1.8; color: ink }
+        line { from: c0, cy - 8.5; to: c0, cy - 6.5; width: 1.8; color: ink }
+        line { from: c0, cy + 6.5; to: c0, cy + 8.5; width: 1.8; color: ink }
+        line { from: c0 - 8.5, cy; to: c0 - 6.5, cy; width: 1.8; color: ink }
+        line { from: c0 + 6.5, cy; to: c0 + 8.5, cy; width: 1.8; color: ink }
+        line { from: c0 - 6, cy - 6; to: c0 - 4.6, cy - 4.6; width: 1.8; color: ink }
+        line { from: c0 + 6, cy - 6; to: c0 + 4.6, cy - 4.6; width: 1.8; color: ink }
+        line { from: c0 - 6, cy + 6; to: c0 - 4.6, cy + 4.6; width: 1.8; color: ink }
+        line { from: c0 + 6, cy + 6; to: c0 + 4.6, cy + 4.6; width: 1.8; color: ink }
+        zone box bright_down { at: c0, cy; size: zone_w, zone_h; corner: 0; label: "Brightness down"; role: button }
 
-        // 2. Display Brightness Up (cx = 421)
+        // 2. Display Brightness Up
+        let c1 = first_cx + (slot0 + 1) * key_pitch
         body {
             color: mix(key_fill, key_pressed, bright_up.pressed)
             border: 1, key_border
-            box { at: 421, 30; size: 154 - 4 * bright_up.pressed, 44 - 2 * bright_up.pressed; corner: 10 }
+            box { at: c1, cy; size: key_w - 4 * bright_up.pressed, key_h - 2 * bright_up.pressed; corner: 10 }
         }
-        arc { at: 421, 30; radius: 5; span: 360deg; width: 2; color: ink }
-        line { from: 421, 18.5; to: 421, 22; width: 2; color: ink }
-        line { from: 421, 38; to: 421, 41.5; width: 2; color: ink }
-        line { from: 409.5, 30; to: 413, 30; width: 2; color: ink }
-        line { from: 429, 30; to: 432.5, 30; width: 2; color: ink }
-        line { from: 412.9, 21.9; to: 415.3, 24.3; width: 2; color: ink }
-        line { from: 429.1, 21.9; to: 426.7, 24.3; width: 2; color: ink }
-        line { from: 412.9, 38.1; to: 415.3, 35.7; width: 2; color: ink }
-        line { from: 429.1, 38.1; to: 426.7, 35.7; width: 2; color: ink }
-        zone box bright_up { at: 421, 30; size: 162, 64; corner: 0; label: "Brightness up"; role: button }
+        arc { at: c1, cy; radius: 5; span: 360deg; width: 2; color: ink }
+        line { from: c1, cy - 11.5; to: c1, cy - 8; width: 2; color: ink }
+        line { from: c1, cy + 8; to: c1, cy + 11.5; width: 2; color: ink }
+        line { from: c1 - 11.5, cy; to: c1 - 8, cy; width: 2; color: ink }
+        line { from: c1 + 8, cy; to: c1 + 11.5, cy; width: 2; color: ink }
+        line { from: c1 - 8.1, cy - 8.1; to: c1 - 5.7, cy - 5.7; width: 2; color: ink }
+        line { from: c1 + 8.1, cy - 8.1; to: c1 + 5.7, cy - 5.7; width: 2; color: ink }
+        line { from: c1 - 8.1, cy + 8.1; to: c1 - 5.7, cy + 5.7; width: 2; color: ink }
+        line { from: c1 + 8.1, cy + 8.1; to: c1 + 5.7, cy + 5.7; width: 2; color: ink }
+        zone box bright_up { at: c1, cy; size: zone_w, zone_h; corner: 0; label: "Brightness up"; role: button }
 
-        // 3. Microphone Mute (cx = 587)
+        // 3. Microphone Mute
+        let c2 = first_cx + (slot0 + 2) * key_pitch
         body {
             color: mix(key_fill, key_pressed, max(mic_mute.pressed, mic_pulse))
             border: 1, key_border
-            box { at: 587, 30; size: 154 - 4 * mic_mute.pressed, 44 - 2 * mic_mute.pressed; corner: 10 }
+            box { at: c2, cy; size: key_w - 4 * mic_mute.pressed, key_h - 2 * mic_mute.pressed; corner: 10 }
         }
-        box { at: 587, 26; size: 7, 13; corner: 3.5; color: ink }
-        arc { at: 587, 29; radius: 6.5; span: 180deg; rotate: 180deg; width: 1.8; color: ink }
-        line { from: 587, 35.5; to: 587, 40; width: 1.8; color: ink }
-        line { from: 582.5, 40; to: 591.5, 40; width: 1.8; color: ink }
-        line { from: 578, 20; to: 596, 39; width: 2.2; color: ink }
-        zone box mic_mute { at: 587, 30; size: 162, 64; corner: 0; label: "Mute microphone"; role: button }
+        box { at: c2, cy - 4; size: 7, 13; corner: 3.5; color: ink }
+        arc { at: c2, cy - 1; radius: 6.5; span: 180deg; rotate: 180deg; width: 1.8; color: ink }
+        line { from: c2, cy + 5.5; to: c2, cy + 10; width: 1.8; color: ink }
+        line { from: c2 - 4.5, cy + 10; to: c2 + 4.5, cy + 10; width: 1.8; color: ink }
+        line { from: c2 - 9, cy - 10; to: c2 + 9, cy + 9; width: 2.2; color: ink }
+        zone box mic_mute { at: c2, cy; size: zone_w, zone_h; corner: 0; label: "Mute microphone"; role: button }
         on press mic_mute { mic_pulse: 1 }
         on release mic_mute { mic_pulse: 0 }
 
-        // 4. Search (cx = 753)
+        // 4. Search
+        let c3 = first_cx + (slot0 + 3) * key_pitch
         body {
             color: mix(key_fill, key_pressed, search_btn.pressed)
             border: 1, key_border
-            box { at: 753, 30; size: 154 - 4 * search_btn.pressed, 44 - 2 * search_btn.pressed; corner: 10 }
+            box { at: c3, cy; size: key_w - 4 * search_btn.pressed, key_h - 2 * search_btn.pressed; corner: 10 }
         }
-        arc { at: 750, 27; radius: 6.5; span: 360deg; width: 2; color: ink }
-        line { from: 754.8, 31.8; to: 761.5, 38.5; width: 2.4; color: ink }
-        zone box search_btn { at: 753, 30; size: 162, 64; corner: 0; label: "Search"; role: button }
+        arc { at: c3 - 3, cy - 3; radius: 6.5; span: 360deg; width: 2; color: ink }
+        line { from: c3 + 1.8, cy + 1.8; to: c3 + 8.5, cy + 8.5; width: 2.4; color: ink }
+        zone box search_btn { at: c3, cy; size: zone_w, zone_h; corner: 0; label: "Search"; role: button }
 
-        // 5. Keyboard Backlight Down (cx = 919)
+        // 5. Keyboard Backlight Down
+        let c4 = first_cx + (slot0 + 4) * key_pitch
         body {
             color: mix(key_fill, key_pressed, kbd_illum_down.pressed)
             border: 1, key_border
-            box { at: 919, 30; size: 154 - 4 * kbd_illum_down.pressed, 44 - 2 * kbd_illum_down.pressed; corner: 10 }
+            box { at: c4, cy; size: key_w - 4 * kbd_illum_down.pressed, key_h - 2 * kbd_illum_down.pressed; corner: 10 }
         }
-        box { at: 919, 37; size: 18, 2.5; corner: 1; color: ink }
-        line { from: 919, 26; to: 919, 31; width: 1.8; color: ink }
-        line { from: 910, 28; to: 913, 32; width: 1.8; color: ink }
-        line { from: 928, 28; to: 925, 32; width: 1.8; color: ink }
-        zone box kbd_illum_down { at: 919, 30; size: 162, 64; corner: 0; label: "Keyboard backlight down"; role: button }
+        box { at: c4, cy + 7; size: 18, 2.5; corner: 1; color: ink }
+        line { from: c4, cy - 4; to: c4, cy + 1; width: 1.8; color: ink }
+        line { from: c4 - 9, cy - 2; to: c4 - 6, cy + 2; width: 1.8; color: ink }
+        line { from: c4 + 9, cy - 2; to: c4 + 6, cy + 2; width: 1.8; color: ink }
+        zone box kbd_illum_down { at: c4, cy; size: zone_w, zone_h; corner: 0; label: "Keyboard backlight down"; role: button }
 
-        // 6. Keyboard Backlight Up (cx = 1085)
+        // 6. Keyboard Backlight Up
+        let c5 = first_cx + (slot0 + 5) * key_pitch
         body {
             color: mix(key_fill, key_pressed, kbd_illum_up.pressed)
             border: 1, key_border
-            box { at: 1085, 30; size: 154 - 4 * kbd_illum_up.pressed, 44 - 2 * kbd_illum_up.pressed; corner: 10 }
+            box { at: c5, cy; size: key_w - 4 * kbd_illum_up.pressed, key_h - 2 * kbd_illum_up.pressed; corner: 10 }
         }
-        box { at: 1085, 37; size: 20, 2.5; corner: 1; color: ink }
-        line { from: 1085, 22; to: 1085, 31; width: 2; color: ink }
-        line { from: 1077, 24; to: 1080.5, 31.5; width: 2; color: ink }
-        line { from: 1093, 24; to: 1089.5, 31.5; width: 2; color: ink }
-        line { from: 1072, 29; to: 1076.5, 33; width: 2; color: ink }
-        line { from: 1098, 29; to: 1093.5, 33; width: 2; color: ink }
-        zone box kbd_illum_up { at: 1085, 30; size: 162, 64; corner: 0; label: "Keyboard backlight up"; role: button }
+        box { at: c5, cy + 7; size: 20, 2.5; corner: 1; color: ink }
+        line { from: c5, cy - 8; to: c5, cy + 1; width: 2; color: ink }
+        line { from: c5 - 8, cy - 6; to: c5 - 4.5, cy + 1.5; width: 2; color: ink }
+        line { from: c5 + 8, cy - 6; to: c5 + 4.5, cy + 1.5; width: 2; color: ink }
+        line { from: c5 - 13, cy - 1; to: c5 - 8.5, cy + 3; width: 2; color: ink }
+        line { from: c5 + 13, cy - 1; to: c5 + 8.5, cy + 3; width: 2; color: ink }
+        zone box kbd_illum_up { at: c5, cy; size: zone_w, zone_h; corner: 0; label: "Keyboard backlight up"; role: button }
 
-        // 7. Previous Track (cx = 1251)
+        // 7. Previous Track
+        let c6 = first_cx + (slot0 + 6) * key_pitch
         body {
             color: mix(key_fill, key_pressed, prev_btn.pressed)
             border: 1, key_border
-            box { at: 1251, 30; size: 154 - 4 * prev_btn.pressed, 44 - 2 * prev_btn.pressed; corner: 10 }
+            box { at: c6, cy; size: key_w - 4 * prev_btn.pressed, key_h - 2 * prev_btn.pressed; corner: 10 }
         }
-        box { at: 1242, 30; size: 3, 15; corner: 1; color: ink }
-        path { at: 1246, 30; color: ink; move 0, 0; line 12, -7.5; line 12, 7.5; close }
-        zone box prev_btn { at: 1251, 30; size: 162, 64; corner: 0; label: "Previous track"; role: button }
+        box { at: c6 - 9, cy; size: 3, 15; corner: 1; color: ink }
+        path { at: c6 - 5, cy; color: ink; move 0, 0; line 12, -7.5; line 12, 7.5; close }
+        zone box prev_btn { at: c6, cy; size: zone_w, zone_h; corner: 0; label: "Previous track"; role: button }
 
-        // 8. Play / Pause (cx = 1417)
+        // 8. Play / Pause
+        let c7 = first_cx + (slot0 + 7) * key_pitch
         body {
             color: mix(if(media_playing, key_active, key_fill), key_pressed, max(play_btn.pressed, play_pulse))
             border: 1, key_border
-            box { at: 1417, 30; size: 154 - 4 * play_btn.pressed, 44 - 2 * play_btn.pressed; corner: 10 }
+            box { at: c7, cy; size: key_w - 4 * play_btn.pressed, key_h - 2 * play_btn.pressed; corner: 10 }
         }
-        path { at: 1411, 30; color: ink; show: not media_playing; move 0, -8.5; line 15, 0; line 0, 8.5; close }
-        box { at: 1412, 30; size: 4.5, 16; corner: 1; color: ink; show: media_playing }
-        box { at: 1422, 30; size: 4.5, 16; corner: 1; color: ink; show: media_playing }
-        zone box play_btn { at: 1417, 30; size: 162, 64; corner: 0; label: "Play or pause"; role: button }
+        path { at: c7 - 6, cy; color: ink; show: not media_playing; move 0, -8.5; line 15, 0; line 0, 8.5; close }
+        box { at: c7 - 5, cy; size: 4.5, 16; corner: 1; color: ink; show: media_playing }
+        box { at: c7 + 5, cy; size: 4.5, 16; corner: 1; color: ink; show: media_playing }
+        zone box play_btn { at: c7, cy; size: zone_w, zone_h; corner: 0; label: "Play or pause"; role: button }
         on press play_btn { play_pulse: 1 }
         on release play_btn { play_pulse: 0 }
 
-        // 9. Next Track (cx = 1583)
+        // 9. Next Track
+        let c8 = first_cx + (slot0 + 8) * key_pitch
         body {
             color: mix(key_fill, key_pressed, next_btn.pressed)
             border: 1, key_border
-            box { at: 1583, 30; size: 154 - 4 * next_btn.pressed, 44 - 2 * next_btn.pressed; corner: 10 }
+            box { at: c8, cy; size: key_w - 4 * next_btn.pressed, key_h - 2 * next_btn.pressed; corner: 10 }
         }
-        path { at: 1573, 30; color: ink; move 0, -7.5; line 12, 0; line 0, 7.5; close }
-        box { at: 1589, 30; size: 3, 15; corner: 1; color: ink }
-        zone box next_btn { at: 1583, 30; size: 162, 64; corner: 0; label: "Next track"; role: button }
+        path { at: c8 - 10, cy; color: ink; move 0, -7.5; line 12, 0; line 0, 7.5; close }
+        box { at: c8 + 6, cy; size: 3, 15; corner: 1; color: ink }
+        zone box next_btn { at: c8, cy; size: zone_w, zone_h; corner: 0; label: "Next track"; role: button }
 
-        // 10. Mute Audio (cx = 1749)
+        // 10. Mute Audio
+        let c9 = first_cx + (slot0 + 9) * key_pitch
         body {
             color: mix(if(audio_muted, key_active, key_fill), key_pressed, max(mute_btn.pressed, mute_pulse))
             border: 1, key_border
-            box { at: 1749, 30; size: 154 - 4 * mute_btn.pressed, 44 - 2 * mute_btn.pressed; corner: 10 }
+            box { at: c9, cy; size: key_w - 4 * mute_btn.pressed, key_h - 2 * mute_btn.pressed; corner: 10 }
         }
-        path { at: 1739, 30; color: ink; move 0, -3.5; line 5, -3.5; line 10, -8; line 10, 8; line 5, 3.5; line 0, 3.5; close }
-        line { from: 1753, 26; to: 1761, 34; width: 2; color: ink }
-        line { from: 1761, 26; to: 1753, 34; width: 2; color: ink }
-        zone box mute_btn { at: 1749, 30; size: 162, 64; corner: 0; label: "Mute audio"; role: toggle }
+        path { at: c9 - 10, cy; color: ink; move 0, -3.5; line 5, -3.5; line 10, -8; line 10, 8; line 5, 3.5; line 0, 3.5; close }
+        line { from: c9 + 4, cy - 4; to: c9 + 12, cy + 4; width: 2; color: ink }
+        line { from: c9 + 12, cy - 4; to: c9 + 4, cy + 4; width: 2; color: ink }
+        zone box mute_btn { at: c9, cy; size: zone_w, zone_h; corner: 0; label: "Mute audio"; role: toggle }
         on press mute_btn { mute_pulse: 1 }
         on release mute_btn { mute_pulse: 0 }
 
-        // 11. Volume Down (cx = 1915)
+        // 11. Volume Down
+        let c10 = first_cx + (slot0 + 10) * key_pitch
         body {
             color: mix(key_fill, key_pressed, vol_down.pressed)
             border: 1, key_border
-            box { at: 1915, 30; size: 154 - 4 * vol_down.pressed, 44 - 2 * vol_down.pressed; corner: 10 }
+            box { at: c10, cy; size: key_w - 4 * vol_down.pressed, key_h - 2 * vol_down.pressed; corner: 10 }
         }
-        path { at: 1907, 30; color: ink; move 0, -3.5; line 5, -3.5; line 10, -8; line 10, 8; line 5, 3.5; line 0, 3.5; close }
-        arc { at: 1917, 30; radius: 6; span: 100deg; rotate: 90deg; width: 2; color: ink }
-        zone box vol_down { at: 1915, 30; size: 162, 64; corner: 0; label: "Volume down"; role: button }
+        path { at: c10 - 8, cy; color: ink; move 0, -3.5; line 5, -3.5; line 10, -8; line 10, 8; line 5, 3.5; line 0, 3.5; close }
+        arc { at: c10 + 2, cy; radius: 6; span: 100deg; rotate: 90deg; width: 2; color: ink }
+        zone box vol_down { at: c10, cy; size: zone_w, zone_h; corner: 0; label: "Volume down"; role: button }
 
-        // 12. Volume Up (cx = 2081)
+        // 12. Volume Up
+        let c11 = first_cx + (slot0 + 11) * key_pitch
         body {
             color: mix(key_fill, key_pressed, vol_up.pressed)
             border: 1, key_border
-            box { at: 2081, 30; size: 154 - 4 * vol_up.pressed, 44 - 2 * vol_up.pressed; corner: 10 }
+            box { at: c11, cy; size: key_w - 4 * vol_up.pressed, key_h - 2 * vol_up.pressed; corner: 10 }
         }
-        path { at: 2071, 30; color: ink; move 0, -3.5; line 5, -3.5; line 10, -8; line 10, 8; line 5, 3.5; line 0, 3.5; close }
-        arc { at: 2081, 30; radius: 5.5; span: 100deg; rotate: 90deg; width: 2; color: ink }
-        arc { at: 2081, 30; radius: 10; span: 100deg; rotate: 90deg; width: 2; color: ink }
-        zone box vol_up { at: 2081, 30; size: 162, 64; corner: 0; label: "Volume up"; role: button }
+        path { at: c11 - 10, cy; color: ink; move 0, -3.5; line 5, -3.5; line 10, -8; line 10, 8; line 5, 3.5; line 0, 3.5; close }
+        arc { at: c11, cy; radius: 5.5; span: 100deg; rotate: 90deg; width: 2; color: ink }
+        arc { at: c11, cy; radius: 10; span: 100deg; rotate: 90deg; width: 2; color: ink }
+        zone box vol_up { at: c11, cy; size: zone_w, zone_h; corner: 0; label: "Volume up"; role: button }
     }
 
-    // ── Function Layer (Fn held): F1–F12 spaced equally (154px wide, 12px gap)
+    // ── Function Layer (Fn held): F1–F12 spaced equally
     group {
-        size: 2170, 60
+        size: bar_w, bar_h
         show: fn_held
 
         repeat k in 0..12 {
+            let fn_cx = first_cx + (slot0 + k) * key_pitch
             body {
                 color: mix(key_fill, key_pressed, fn_key.$k.pressed)
                 border: 1, key_border
-                box { at: 255 + k * 166, 30; size: 154 - 4 * fn_key.$k.pressed, 44 - 2 * fn_key.$k.pressed; corner: 10 }
+                box { at: fn_cx, cy; size: key_w - 4 * fn_key.$k.pressed, key_h - 2 * fn_key.$k.pressed; corner: 10 }
             }
-            text "F{k + 1}" { at: 255 + k * 166, 30; anchor: center; size: 16; weight: 600; color: ink }
-            zone box fn_key.$k { at: 255 + k * 166, 30; size: 162, 64; corner: 0; label: "Function key"; role: button }
+            text "F{k + 1}" { at: fn_cx, cy; anchor: center; size: 16; weight: 600; color: ink }
+            zone box fn_key.$k { at: fn_cx, cy; size: zone_w, zone_h; corner: 0; label: "Function key"; role: button }
             on press fn_key.$k { emit fn_tap(k + 1) }
             on release fn_key.$k { emit fn_release(k + 1) }
         }

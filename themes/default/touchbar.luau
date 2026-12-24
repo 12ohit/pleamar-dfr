@@ -33,8 +33,14 @@ local function bind_hold_key(zone, spec)
     end)
 end
 
--- Fixed Escape key (supports hold-to-exit fullscreen, etc.)
+-- Optional Escape key (only visible when no physical Esc key exists)
 bind_hold_key("esc", "esc")
+
+on("fact:has_physical_esc", function(physical)
+    if physical then
+        release_key("esc")
+    end
+end)
 
 -- Main layer (Media controls)
 bind_hold_key("bright_down", "bright_down")
