@@ -65,10 +65,51 @@ When no user session is active (e.g. TTY or GDM/SDDM/greetd login screen), `plea
 
 ## 3. OLED Burn-In & Power Options
 
-`pleamar-dfrd` enables OLED protections by default:
-- **Idle Dim & Blank (`OledPowerManager`):** Smoothly dims the **Touch Bar OLED backlight** after `45s` (`--dim-after SECS`) and blanks the Touch Bar OLED panel after `60s` (`--blank-after SECS`), staying awake while you type on the keyboard or use a mouse/trackpad (`--no-wake-on-keyboard` and `--no-wake-on-pointer` disable those keep-awake/wake triggers). Waking from a blanked Touch Bar via touch wakes the Touch Bar OLED without triggering a button press.
-- **Periodic Pixel Shift (`PixelShiftManager`):** Shifts rendered frames by `±2×1 px` on a `60s` orbital schedule with OLED-black border fill and inverse touch coordinate compensation (`--no-pixel-shift` disables it).
-- **Adaptive Brightness:** Scales the **Touch Bar OLED backlight** with the **primary display backlight** (`--no-adaptive-brightness` disables it).
+`pleamar-dfrd` enables OLED protections by default and loads optional TOML settings from `/etc/pleamar-dfr/config.toml` (system/TTY fallback defaults) overridden dynamically by your user config at `~/.config/pleamar-dfr/config.toml` (`$XDG_CONFIG_HOME/pleamar-dfr/config.toml`):
+
+- **Idle Dim & Blank (`OledPowerManager`):** Smoothly dims the **Touch Bar OLED backlight** after `45s` (`[oled].dim_after_secs`, `0` or `5..=3600`, fade `[oled].fade_duration_ms` `0..=5000`, target `[oled].dim_brightness` `0.02..=0.80`) and blanks the Touch Bar OLED panel after `60s` (`[oled].blank_after_secs`, `0` or `10..=7200`), staying awake while you type on the keyboard (`[oled].wake_on_keyboard`) or use a mouse/trackpad (`[oled].wake_on_pointer`). Waking from a blanked Touch Bar via touch swallows the waking tap by default (`[oled].suppress_wake_touch = true`).
+- **Periodic Pixel Shift (`PixelShiftManager`):** Shifts rendered frames by `±2×1 px` (`[pixel_shift].max_shift_x_px` `0..=8`, `max_shift_y_px` `0..=4`) on a `60s` orbital schedule (`[pixel_shift].step_interval_secs` `5..=3600`) with OLED-black border fill and inverse touch coordinate compensation (`[pixel_shift].enabled = false` disables it).
+- **Adaptive Brightness:** Scales the **Touch Bar OLED backlight** with the **primary display backlight** (`[oled].adaptive_brightness`, floor `[oled].min_adaptive_brightness` `0.05..=1.0`, ceiling `[oled].active_brightness` `0.05..=1.0`).
+
+Manage and validate `config.toml` with `pleamar-dfr` (edits hot-reload automatically; syntax errors keep the last-known-good config):
+```bash
+pleamar-dfr --init-config
+pleamar-dfr --check-config
+pleamar-dfr config get oled.dim_after_secs
+pleamar-dfr config set oled.dim_after_secs 30
+```
+
+### Configuration Reference (`config.toml`)
+
+| Section & Key | Default | Allowed / Clamping Bounds | Description |
+| :--- | :--- | :--- | :--- |
+| `[oled].dim_after_secs` | `45` | `0` or `5..=3600` (`1..=4` -> `5`, `>3600` -> `3600`) | Idle seconds before dimming (`0` disables dimming) |
+| `[oled].blank_after_secs` | `60` | `0` or `10..=7200` (`1..=9` -> `10`, `>7200` -> `7200`) | Idle seconds before blanking (`0` disables auto-blank + burn-in warning) |
+| `[oled].fade_duration_ms` | `1500` | `0..=5000` (`>5000` -> `5000`) | Smooth dim fade duration in milliseconds (`0` = instant) |
+| `[oled].dim_brightness` | `0.15` | `0.02..=0.80` (runtime capped to `active_brightness`) | Normalized OLED brightness when dimmed |
+| `[oled].active_brightness` | `1.0` | `0.05..=1.0` | Active OLED brightness (ceiling when `adaptive_brightness = true`) |
+| `[oled].adaptive_brightness` | `true` | `true` / `false` | Scale OLED brightness dynamically with the primary laptop display |
+| `[oled].min_adaptive_brightness` | `0.25` | `0.05..=1.0` (runtime capped to `active_brightness`) | Minimum OLED brightness floor under adaptive brightness |
+| `[oled].wake_on_keyboard` | `true` | `true` / `false` | Keep OLED awake / wake on physical key press (including `KEY_FN`) |
+| `[oled].wake_on_pointer` | `true` | `true` / `false` | Keep OLED awake / wake on mouse or trackpad pointer activity |
+| `[oled].suppress_wake_touch` | `true` | `true` / `false` | Swallow the first tap that wakes a blanked OLED |
+| `[pixel_shift].enabled` | `true` | `true` / `false` | Enable periodic orbital OLED pixel shifting (burn-in warning when `false`) |
+| `[pixel_shift].max_shift_x_px` | `2` | `0..=8` | Maximum horizontal pixel shift in logical pixels |
+| `[pixel_shift].max_shift_y_px` | `1` | `0..=4` | Maximum vertical pixel shift in logical pixels |
+| `[pixel_shift].step_interval_secs` | `60` | `5..=3600` (`<5` -> `5`, `>3600` -> `3600`) | Seconds between 1-pixel shifts |
+
+### CLI Flags & Environment Variables
+
+- **`pleamar-dfr` flags:** `--scene PATH`, `--socket PATH`, `--check PATH`, `--grammar`, `--docs [TOPIC]`, `--install-skill`, `--fps N`, `--seconds SECS`, `--reduced-motion`, `--no-permissions`, `--init-config`, `--check-config [PATH]`, `config get KEY`, `config set KEY VAL`, `-h`/`--help`, `-V`/`--version`.
+- **`pleamar-dfrd` flags:** `--socket PATH`, `--socket-mode OCTAL`, `--simulator`, `--snapshot PATH`, `--touchbar-variant auto|t1|t2_no_esc|t2_esc|apple_silicon` (requires `--simulator`), `--orientation 0|90|180|270`, `--touch-orientation 0|90|180|270`, `--debug-touch`, `-h`/`--help`, `-V`/`--version`.
+- **Environment variables:**
+  - `PLEAMAR_DFR_SCENE`: overrides default `.plm` scene path (below `--scene`).
+  - `PLEAMAR_DFR_SOCKET`: overrides IPC Unix socket path for both `pleamar-dfr` and `pleamar-dfrd` (default `/run/pleamar-dfr/dfrd.sock`, below `--socket`).
+  - `PLEAMAR_DFR_DEBUG_TOUCH`: when set, logs incoming touch events in `pleamar-dfr-render`.
+  - `PLEAMAR_DFRD_DEBUG_TOUCH`: when set, logs touch events, `KEY_FN` changes, and IPC delivery in `pleamar-dfrd`.
+  - `PLEAMAR_SOCKETS`: overrides upstream Pleamar's internal command-socket directory (defaults to `$XDG_RUNTIME_DIR/pleamar` or `/tmp/pleamar`).
+  - `XDG_CONFIG_HOME` / `HOME`: resolves `~/.config/pleamar-dfr/` (`touchbar.plm`, `touchbar.luau`, `config.toml`) and skill targets.
+  - `XDG_RUNTIME_DIR`: fallback socket base directory when `PLEAMAR_SOCKETS` is unset.
 
 ---
 

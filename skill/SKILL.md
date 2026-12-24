@@ -1,6 +1,6 @@
 ---
 name: pleamar-dfr
-description: Customize, validate, and debug MacBook Touch Bar layouts on Linux with pleamar-dfr — authoring ~/.config/pleamar-dfr/touchbar.plm and touchbar.luau, dfr_action key emission, fn_held layer switching, OLED/touch-first design, pleamar-dfrd --simulator previews, and troubleshooting the Touch Bar daemons. ONLY for MacBook Touch Bar scenes; do NOT use for Wayland desktop shells, bars, widgets, apps, or pleamar-wm under ~/.config/pleamar/ (use the pleamar skill for those).
+description: Customize, validate, and debug MacBook Touch Bar layouts and OLED/power configuration on Linux with pleamar-dfr — authoring ~/.config/pleamar-dfr/touchbar.plm and touchbar.luau, ~/.config/pleamar-dfr/config.toml, dfr_action key emission, fn_held layer switching, OLED/touch-first design, CLI flags, environment variables, pleamar-dfrd --simulator previews, and troubleshooting the Touch Bar daemons. ONLY for MacBook Touch Bar scenes and pleamar-dfr config; do NOT use for Wayland desktop shells, bars, widgets, apps, or pleamar-wm under ~/.config/pleamar/ (use the pleamar skill for those).
 ---
 <!-- pleamar-dfr skill {VERSION}. Written by `pleamar-dfr --install-skill` and rewritten when pleamar-dfr updates: put your own notes in another skill. -->
 
@@ -22,11 +22,12 @@ For Touch Bar scenes, `pleamar-dfr` bundles its embedded `.plm` compiler vocabul
 ```sh
 pleamar-dfr --grammar                                   # every word & property accepted by the .plm compiler
 pleamar-dfr --check ~/.config/pleamar-dfr/touchbar.plm  # validates scene + prints counts
+pleamar-dfr --check-config                              # validates ~/.config/pleamar-dfr/config.toml + system config
 pleamar-dfr --docs reference                            # full .plm language, elements, rules, expressions, services
 pleamar-dfr --docs logic                                # .luau logic API and sandbox rules
 pleamar-dfr --docs recipes                              # working .plm + .luau examples
 pleamar-dfr --docs authoring                            # Touch Bar dimensions, OLED tokens, dfr_action, services
-pleamar-dfr --docs hardware                             # hardware setup, recovery, OLED power options, simulator
+pleamar-dfr --docs hardware                             # config.toml, CLI flags, env vars, recovery, simulator
 ```
 
 After every edit to a `.plm` scene, run `pleamar-dfr --check <path>`.
@@ -40,6 +41,54 @@ After every edit to a `.plm` scene, run `pleamar-dfr --check <path>`.
 4. `/usr/share/pleamar-dfr/themes/default/touchbar.plm`
 
 Saving `~/.config/pleamar-dfr/touchbar.plm` or `touchbar.luau` hot-reloads the running user daemon automatically.
+
+`pleamar-dfr` and `pleamar-dfrd` also load layered TOML runtime configuration (hot-reloaded every `500ms` with last-known-good fallback on parse errors):
+1. User config: `$XDG_CONFIG_HOME/pleamar-dfr/config.toml` (default `~/.config/pleamar-dfr/config.toml`, synced over IPC when logged in)
+2. System/TTY fallback config: `/etc/pleamar-dfr/config.toml` (used by `pleamar-dfrd` when no user session is connected)
+3. Built-in defaults
+
+## Runtime configuration (`config.toml`), CLI flags & environment variables
+
+Manage `config.toml` from the CLI (never invent keys—unknown keys or sections fail validation):
+
+```sh
+pleamar-dfr --init-config                       # create commented ~/.config/pleamar-dfr/config.toml
+pleamar-dfr --check-config [PATH]               # validate config.toml and print clamping warnings
+pleamar-dfr config get oled.dim_after_secs      # print effective value
+pleamar-dfr config set oled.dim_after_secs 30   # atomically update key in user config.toml
+```
+
+### `config.toml` schema & safe bounds
+
+| Key | Default | Allowed / Bounds | Behavior |
+| :--- | :--- | :--- | :--- |
+| `[oled].dim_after_secs` | `45` | `0` or `5..=3600` (`1..=4` -> `5`, `>3600` -> `3600`) | Idle seconds before dimming (`0` disables dimming) |
+| `[oled].blank_after_secs` | `60` | `0` or `10..=7200` (`1..=9` -> `10`, `>7200` -> `7200`) | Idle seconds before blanking (`0` disables + warns) |
+| `[oled].fade_duration_ms` | `1500` | `0..=5000` (`>5000` -> `5000`) | Smooth dim fade duration in ms (`0` = instant) |
+| `[oled].dim_brightness` | `0.15` | `0.02..=0.80` (capped to `active_brightness`) | Normalized brightness when dimmed |
+| `[oled].active_brightness` | `1.0` | `0.05..=1.0` | Active brightness (ceiling when `adaptive_brightness = true`) |
+| `[oled].adaptive_brightness` | `true` | `true` / `false` | Scale OLED brightness with primary laptop display |
+| `[oled].min_adaptive_brightness` | `0.25` | `0.05..=1.0` (capped to `active_brightness`) | Minimum adaptive brightness floor |
+| `[oled].wake_on_keyboard` | `true` | `true` / `false` | Keep awake / wake on physical key press (incl. `KEY_FN`) |
+| `[oled].wake_on_pointer` | `true` | `true` / `false` | Keep awake / wake on mouse/trackpad pointer activity |
+| `[oled].suppress_wake_touch` | `true` | `true` / `false` | Swallow the first tap that wakes a blanked OLED |
+| `[pixel_shift].enabled` | `true` | `true` / `false` | Enable periodic orbital OLED pixel shift |
+| `[pixel_shift].max_shift_x_px` | `2` | `0..=8` | Max horizontal shift in logical pixels |
+| `[pixel_shift].max_shift_y_px` | `1` | `0..=4` | Max vertical shift in logical pixels |
+| `[pixel_shift].step_interval_secs` | `60` | `5..=3600` (`<5` -> `5`, `>3600` -> `3600`) | Seconds between 1-pixel shifts |
+
+### CLI flags & environment variables
+
+- **`pleamar-dfr` CLI:** `--scene PATH`, `--socket PATH`, `--check PATH`, `--grammar`, `--docs [TOPIC]`, `--install-skill`, `--fps N`, `--seconds SECS`, `--reduced-motion`, `--no-permissions`, `--init-config`, `--check-config [PATH]`, `config get KEY`, `config set KEY VAL`, `-h`/`--help`, `-V`/`--version`.
+- **`pleamar-dfrd` CLI:** `--socket PATH`, `--socket-mode OCTAL`, `--simulator`, `--snapshot PATH`, `--touchbar-variant auto|t1|t2_no_esc|t2_esc|apple_silicon` (requires `--simulator`), `--orientation 0|90|180|270`, `--touch-orientation 0|90|180|270`, `--debug-touch`, `-h`/`--help`, `-V`/`--version`.
+- **Environment variables:**
+  - `PLEAMAR_DFR_SCENE`: overrides default `.plm` scene path (below `--scene`).
+  - `PLEAMAR_DFR_SOCKET`: overrides IPC Unix socket path for both daemons (default `/run/pleamar-dfr/dfrd.sock`, below `--socket`).
+  - `PLEAMAR_DFR_DEBUG_TOUCH`: when set, logs incoming touch events in `pleamar-dfr-render`.
+  - `PLEAMAR_DFRD_DEBUG_TOUCH`: when set, logs raw touch, `fn_held`, and IPC delivery in `pleamar-dfrd`.
+  - `PLEAMAR_SOCKETS`: overrides upstream Pleamar's internal command-socket directory (defaults to `$XDG_RUNTIME_DIR/pleamar` or `/tmp/pleamar`).
+  - `XDG_CONFIG_HOME` / `HOME`: resolves `~/.config/pleamar-dfr/` (`touchbar.plm`, `touchbar.luau`, `config.toml`) and skill targets.
+  - `XDG_RUNTIME_DIR`: fallback base directory for `PLEAMAR_SOCKETS`.
 
 ## Canvas dimensions & orientation
 

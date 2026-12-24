@@ -18,12 +18,13 @@ Your layout lives in `~/.config/pleamar-dfr/touchbar.plm` (with optional `touchb
 - **Luau Logic & Live Desktop Awareness:** Pair your scene with `touchbar.luau` to subscribe to **MPRIS media**, **PipeWire audio**, **brightness**, **battery**, **clock**, **network**, **Bluetooth**, and **active window** context—or run your own scripts—then drive reactive visuals and emit real keyboard shortcuts via `/dev/uinput` (`dfr_action`) or switch layers on hardware `Fn` (`fn_held`).
 - **AI-Friendly Out of the Box:** Run `pleamar-dfr --install-skill` to teach your AI coding agent the `.plm` language, Touch Bar dimensions, and simulator workflow so you can describe and iterate on custom Touch Bar setups effortlessly.
 
-Start customizing from the built-in theme:
+Start customizing from the built-in theme, or initialize `~/.config/pleamar-dfr/config.toml` for OLED timeouts, brightness, wake triggers, and pixel shift:
 ```bash
 mkdir -p ~/.config/pleamar-dfr
 cp /usr/share/pleamar-dfr/themes/default/* ~/.config/pleamar-dfr/
+pleamar-dfr --init-config
 ```
-See [docs/authoring-plm.md](docs/authoring-plm.md) or run `pleamar-dfr --docs` to explore everything you can build.
+See [docs/authoring-plm.md](docs/authoring-plm.md) and [docs/hardware-setup.md](docs/hardware-setup.md) (or run `pleamar-dfr --docs`) for the full `.plm` guide, `config.toml` schema, CLI flags, and environment variables.
 
 ## Architecture Overview
 
@@ -109,7 +110,7 @@ cargo test --workspace
 
 ## Documentation
 
-- [docs/hardware-setup.md](docs/hardware-setup.md) — Hardware setup & troubleshooting (Asahi M1/M2, `t2linux`, Intel T1 `sunplex07/appletbdrm` / `ibridge-switcher`, OLED burn-in flags)
+- [docs/hardware-setup.md](docs/hardware-setup.md) — Hardware setup, `config.toml` reference, CLI flags, environment variables, and troubleshooting (Asahi M1/M2, `t2linux`, Intel T1)
 - [docs/authoring-plm.md](docs/authoring-plm.md) — `.plm` Touch Bar authoring guide (dimensions, OLED tokens, gestures, `dfr_action`, Luau API)
 - [skill/SKILL.md](skill/SKILL.md) — AI coding agent skill for Touch Bar customization (installed via `pleamar-dfr --install-skill`)
 - [PLAN.md](PLAN.md) — Milestone plan (`M0`–`M7`)
