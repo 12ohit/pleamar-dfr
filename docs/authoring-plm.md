@@ -79,6 +79,14 @@ group { size: 2170, 60; show: not fn_held /* Control Strip */ }
 group { size: 2170, 60; show: fn_held     /* F1–F12 row */ }
 ```
 
+### Touch Bar Hardware Variant & Physical Escape Key (`fact touchbar_variant`, `fact has_physical_esc`)
+`pleamar-dfrd` detects the MacBook Touch Bar hardware variant at runtime (from DMI, Device Tree, DRM driver, and panel dimensions) and passes it to `pleamar-dfr`. Declare `touchbar_variant` and/or `has_physical_esc` in your `.plm` scene to adapt to each hardware model (and pair with `surface { size: full, full }` and `screen.width` / `screen.height` for responsive `2170x60`, `2008x60`, and `2008x64` layouts):
+```plm
+fact touchbar_variant: t1 | t2_no_esc | t2_esc | apple_silicon = t2_no_esc
+fact has_physical_esc = false
+group { size: screen.width, screen.height; show: not has_physical_esc /* Virtual Esc */ }
+```
+
 ---
 
 ## 4. Emitting Keys & Shortcuts (`dfr_action`)

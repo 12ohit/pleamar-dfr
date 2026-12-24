@@ -145,7 +145,7 @@ Command examples: `audio.volume`, `audio.step`, `audio.mute`, `media.play_pause`
 
 ## `pleamar-dfr` bridges (`.plm` ↔ Luau ↔ `/dev/uinput`)
 
-### 1. Hardware `Fn` key (`fact fn_held`)
+### 1. Hardware `Fn` key & Touch Bar Variant (`fact fn_held`, `fact touchbar_variant`, `fact has_physical_esc`)
 Declare `fact fn_held = false` in `.plm`. `pleamar-dfrd` forwards physical `KEY_FN` press/release events over IPC and `pleamar-dfr` updates `fn_held` live:
 
 ```plm
@@ -153,6 +153,8 @@ fact fn_held = false
 group { size: 2170, 60; show: not fn_held /* Control Strip */ }
 group { size: 2170, 60; show: fn_held     /* F1–F12 row */ }
 ```
+
+Declare `fact touchbar_variant: t1 | t2_no_esc | t2_esc | apple_silicon = t2_no_esc` and/or `fact has_physical_esc = false` in `.plm` to adapt layouts to the detected MacBook Touch Bar hardware (and preview any variant with `pleamar-dfrd --simulator --touchbar-variant <name>`). Use `surface { size: full, full }` with `screen.width` / `screen.height` so the scene fits `2170x60`, `2008x60`, and `2008x64` panels automatically.
 
 ### 2. Virtual keyboard emission (`text dfr_action` / `fact dfr_key_*`)
 `pleamar-dfr-render` watches changes prefixed with `dfr_` and injects keys via `pleamar-dfrd`'s `/dev/uinput` device:

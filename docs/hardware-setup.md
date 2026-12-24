@@ -49,7 +49,7 @@
    systemctl --user enable --now pleamar-dfr.service
    ```
 
-When no user session is active (e.g. TTY or GDM/SDDM/greetd login screen), `pleamar-dfrd` automatically renders a built-in fallback strip matching `themes/default/` (`esc` + `F1–F12`).
+When no user session is active (e.g. TTY or GDM/SDDM/greetd login screen), `pleamar-dfrd` automatically renders a built-in fallback strip matching `themes/default/` (`esc` + `F1–F12` on `t1` / `t2_no_esc`, or `F1–F12` only on `t2_esc` / `apple_silicon` models with a physical Escape key).
 
 ---
 
@@ -75,9 +75,9 @@ When no user session is active (e.g. TTY or GDM/SDDM/greetd login screen), `plea
 ## 4. Hardware-Free Testing & Troubleshooting
 
 ### Local Desktop Simulator (No MacBook Required)
-Run the two-process stack locally using `--simulator`:
+Run the two-process stack locally using `--simulator` (pass `--touchbar-variant t1|t2_no_esc|t2_esc|apple_silicon` to preview a specific MacBook Touch Bar size and Escape-key layout; defaults to host detection or `t2_no_esc` `2170×60` on non-Apple hardware):
 ```bash
-pleamar-dfrd --simulator --socket /tmp/dfrd.sock --snapshot /tmp/touchbar.png
+pleamar-dfrd --simulator --touchbar-variant apple_silicon --socket /tmp/dfrd.sock --snapshot /tmp/touchbar.png
 # In another terminal:
 pleamar-dfr --socket /tmp/dfrd.sock --scene themes/default/touchbar.plm
 ```
