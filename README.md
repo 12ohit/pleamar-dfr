@@ -76,6 +76,8 @@ cargo build --release --workspace
 sudo ./target/release/pleamar-dfr-setup install --bin-dir target/release
 ```
 
+When upgrading an already-running install, restart the services (`sudo systemctl restart pleamar-dfrd.service` and `systemctl --user restart pleamar-dfr.service`) to load the updated binaries. You can also preview another layout live without stopping `pleamar-dfr.service` via `pleamar-dfr --scene /path/to/scene.plm` (the background service resumes automatically on exit).
+
 ### Packaging Manifests
 
 - **Debian / Ubuntu:** `cargo deb` metadata in [crates/pleamar-dfr/Cargo.toml](crates/pleamar-dfr/Cargo.toml) + [packaging/debian/](packaging/debian/)

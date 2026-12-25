@@ -881,3 +881,208 @@ fn apply_config_updates_power_pixel_shift_wake_suppression_and_reverts_on_discon
 
     let _ = std::fs::remove_file(&sock);
 }
+
+#[test]
+fn second_client_preempts_without_disconnecting_standby_and_restores_on_exit() {
+    let sock = std::env::temp_dir().join(format!(
+        "pleamar-dfrd-stack-test-{}.sock",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&sock);
+    let sim = Arc::new(Mutex::new(
+        SimulatorBackend::new(SimulatorConfig::default()).unwrap(),
+    ));
+    let geom = sim.lock().unwrap().geometry();
+    let mut engine = DaemonEngine::new(
+        DaemonConfig {
+            socket_path: sock.clone(),
+            adaptive_brightness: false,
+            poll_interval: Duration::from_millis(2),
+            touchbar_variant: Some(TouchbarVariant::T2NoEsc),
+            ..Default::default()
+        },
+        Box::new(SharedSim(sim.clone())),
+        Box::new(SharedSim(sim.clone())),
+        Some(Box::new(SharedSim(sim.clone()))),
+        Box::new(SharedSim(sim.clone())),
+    )
+    .unwrap();
+
+    let t0 = Instant::now();
+    let connect_client = |engine: &mut DaemonEngine| {
+        std::thread::scope(|s| {
+            let h = s.spawn(|| IpcClient::connect(&sock).unwrap());
+            while !h.is_finished() {
+                engine.step(t0);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            h.join().unwrap()
+        })
+    };
+    let (pw, ph, phys_a) = transform_frame_to_vec(
+        &render_default_test_strip(geom.logical_width, geom.logical_height, Some(0)),
+        geom.logical_width,
+        geom.logical_height,
+        PixelFormat::Rgba8888,
+        geom.pixel_format,
+        geom.native_orientation,
+    )
+    .unwrap();
+    let send_frame = |engine: &mut DaemonEngine, disp: &mut IpcDisplay, phys: &[u8]| {
+        std::thread::scope(|s| {
+            let h = s.spawn(|| {
+                disp.present_frame(FrameSlice {
+                    width: pw,
+                    height: ph,
+                    format: geom.pixel_format,
+                    data: phys,
+                    dirty_rect: None,
+                })
+                .unwrap();
+            });
+            while !h.is_finished() {
+                engine.step(t0);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            h.join().unwrap();
+        });
+    };
+
+    // Client A (background session) connects, sets brightness=0.8, presents frame A.
+    let client_a = connect_client(&mut engine);
+    let mut cfg_a = UserConfig::default();
+    cfg_a.oled.active_brightness = 0.8;
+    cfg_a.oled.adaptive_brightness = false;
+    client_a.apply_config(&cfg_a).unwrap();
+
+    let mut disp_a = IpcDisplay(client_a.clone());
+    send_frame(&mut engine, &mut disp_a, &phys_a);
+    for _ in 0..20 {
+        engine.step(t0);
+        if (sim.lock().unwrap().brightness().unwrap() - 0.8).abs() < 0.02
+            && sim.lock().unwrap().frame_count() >= 2
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!((sim.lock().unwrap().brightness().unwrap() - 0.8).abs() < 0.02);
+
+    // Client B (e.g. `pleamar-dfr --scene ...`) connects while Client A stays connected.
+    let client_b = connect_client(&mut engine);
+    let mut cfg_b = UserConfig::default();
+    cfg_b.oled.active_brightness = 0.4;
+    cfg_b.oled.adaptive_brightness = false;
+    client_b.apply_config(&cfg_b).unwrap();
+
+    let (_, _, phys_b) = transform_frame_to_vec(
+        &render_default_test_strip(geom.logical_width, geom.logical_height, Some(3)),
+        geom.logical_width,
+        geom.logical_height,
+        PixelFormat::Rgba8888,
+        geom.pixel_format,
+        geom.native_orientation,
+    )
+    .unwrap();
+    let mut disp_b = IpcDisplay(client_b.clone());
+    let frames_before_b = sim.lock().unwrap().frame_count();
+    send_frame(&mut engine, &mut disp_b, &phys_b);
+    for _ in 0..20 {
+        engine.step(t0);
+        if sim.lock().unwrap().frame_count() > frames_before_b
+            && (sim.lock().unwrap().brightness().unwrap() - 0.4).abs() < 0.02
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!client_a.is_disconnected());
+    assert!(!client_b.is_disconnected());
+    assert!((sim.lock().unwrap().brightness().unwrap() - 0.4).abs() < 0.02);
+
+    // Standby Client A submitting a frame does not overwrite active Client B's display.
+    let frames_during_b = sim.lock().unwrap().frame_count();
+    let (_, _, phys_a2) = transform_frame_to_vec(
+        &render_default_test_strip(geom.logical_width, geom.logical_height, Some(1)),
+        geom.logical_width,
+        geom.logical_height,
+        PixelFormat::Rgba8888,
+        geom.pixel_format,
+        geom.native_orientation,
+    )
+    .unwrap();
+    send_frame(&mut engine, &mut disp_a, &phys_a2);
+    for _ in 0..10 {
+        engine.step(t0);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(sim.lock().unwrap().frame_count(), frames_during_b);
+    assert!(!client_a.is_disconnected());
+
+    // Touch events route only to active Client B.
+    sim.lock()
+        .unwrap()
+        .push_logical_touch(0, TouchPhase::Down, 120.0, 30.0, 100);
+    engine.step(t0 + Duration::from_millis(10));
+    let mut touch_a = IpcTouch(client_a.clone());
+    let mut touch_b = IpcTouch(client_b.clone());
+    let mut rx_a = Vec::new();
+    let mut rx_b = Vec::new();
+    for _ in 0..15 {
+        let _ = touch_a.poll_events(&mut rx_a);
+        let _ = touch_b.poll_events(&mut rx_b);
+        if !rx_b.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(rx_a.is_empty());
+    assert_eq!(rx_b.len(), 1);
+
+    // Client B disconnects -> Client A resumes immediately with its config and latest frame!
+    drop(touch_b);
+    drop(disp_b);
+    drop(client_b);
+    let frames_before_restore = sim.lock().unwrap().frame_count();
+    for _ in 0..20 {
+        engine.step(t0 + Duration::from_millis(20));
+        if sim.lock().unwrap().frame_count() > frames_before_restore {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(engine.has_client());
+    assert!(!client_a.is_disconnected());
+    assert!(sim.lock().unwrap().frame_count() > frames_before_restore);
+    assert!((sim.lock().unwrap().brightness().unwrap() - 0.8).abs() < 0.02);
+
+    // Subsequent touch routes back to Client A.
+    sim.lock()
+        .unwrap()
+        .push_logical_touch(0, TouchPhase::Down, 140.0, 30.0, 200);
+    engine.step(t0 + Duration::from_millis(30));
+    for _ in 0..15 {
+        let _ = touch_a.poll_events(&mut rx_a);
+        if !rx_a.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(rx_a.len(), 1);
+
+    // Client A disconnects -> reverts to base config and fallback strip.
+    drop(touch_a);
+    drop(disp_a);
+    drop(client_a);
+    for _ in 0..20 {
+        engine.step(t0 + Duration::from_millis(40));
+        if !engine.has_client() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!engine.has_client());
+    assert!((sim.lock().unwrap().brightness().unwrap() - 1.0).abs() < 0.02);
+
+    let _ = std::fs::remove_file(&sock);
+}

@@ -242,7 +242,7 @@ Inspect `/tmp/touchbar.png` after rendering to verify text alignment, clipping, 
 
 ## Runtime architecture & troubleshooting
 
-- **Privileged hardware bridge (`pleamar-dfrd.service`, system):** owns DRM master (`appletbdrm`/`adp`), `evdev` multitouch + `KEY_FN` monitor, `/sys/class/backlight`, `/dev/uinput`, OLED pixel shift/dim/blank, `PrepareForSleep` recovery, and the TTY/greeter fallback strip. Socket: `/run/pleamar-dfr/dfrd.sock`.
+- **Privileged hardware bridge (`pleamar-dfrd.service`, system):** owns DRM master (`appletbdrm`/`adp`), `evdev` multitouch + `KEY_FN` monitor, `/sys/class/backlight`, `/dev/uinput`, OLED pixel shift/dim/blank, `PrepareForSleep` recovery, client focus stacking (running `pleamar-dfr --scene PATH` preempts `pleamar-dfr.service` cleanly while keeping it in standby, then restores it on exit), and the TTY/greeter fallback strip. Socket: `/run/pleamar-dfr/dfrd.sock`.
 - **User-session daemon (`pleamar-dfr.service`, user):** compiles/hot-reloads `~/.config/pleamar-dfr/touchbar.plm`, runs Luau + desktop integrations, renders offscreen with `wgpu`, and streams frames over IPC.
 - **Logs & conflicts:**
   - `journalctl -u pleamar-dfrd -b` and `journalctl --user -u pleamar-dfr -b`

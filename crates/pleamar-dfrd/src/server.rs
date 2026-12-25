@@ -86,6 +86,8 @@ impl Default for DaemonConfig {
     }
 }
 
+const MAX_CLIENTS: usize = 8;
+
 /// Core hardware bridge orchestrator running inside `pleamar-dfrd`.
 pub struct DaemonEngine {
     config: DaemonConfig,
@@ -96,7 +98,7 @@ pub struct DaemonEngine {
     backlight: Option<Box<dyn BacklightBackend>>,
     keys: Box<dyn KeyEmitter>,
     listener: UnixListener,
-    client: Option<ClientConn>,
+    clients: Vec<ClientConn>,
     touchbar_variant: TouchbarVariant,
     variant_source: VariantSource,
     fallback: FallbackStrip,
@@ -104,7 +106,7 @@ pub struct DaemonEngine {
     oled_power: OledPowerManager,
     recovery: RecoverySupervisor,
     sleep_rx: Option<mpsc::Receiver<bool>>,
-    cached_phys_frame: Option<Vec<u8>>,
+    cached_phys_frame: Option<Arc<Vec<u8>>>,
     shifted_scratch: Vec<u8>,
     fallback_phys_scratch: Vec<u8>,
     touch_buf: Vec<TouchEvent>,
@@ -121,6 +123,9 @@ struct ClientConn {
     stream: UnixStream,
     rx_acc: FrameAccumulator,
     pending_rx: VecDeque<ClientMessage>,
+    last_config: Option<UserConfig>,
+    last_phys_frame: Option<Arc<Vec<u8>>>,
+    last_dirty_rect: Option<[u32; 4]>,
 }
 
 impl DaemonConfig {
@@ -239,7 +244,7 @@ impl DaemonEngine {
             backlight,
             keys,
             listener,
-            client: None,
+            clients: Vec::new(),
             cached_phys_frame: None,
             shifted_scratch: vec![0u8; phys_len],
             fallback_phys_scratch: vec![0u8; phys_len],
@@ -298,10 +303,10 @@ impl DaemonEngine {
         &self.config.socket_path
     }
 
-    /// Returns whether a user-session IPC client is currently connected.
+    /// Returns whether at least one user-session IPC client is currently connected.
     #[must_use]
     pub fn has_client(&self) -> bool {
-        self.client.is_some()
+        !self.clients.is_empty()
     }
 
     /// Returns the resolved Touch Bar hardware variant.
@@ -447,7 +452,7 @@ impl DaemonEngine {
             self.fallback_phys_scratch.resize(phys_len, 0);
             self.touch.set_display_geometry(new_geom);
             self.cached_phys_frame = None;
-            self.client = None;
+            self.clients.clear();
         }
 
         if !self.touch.is_active()
@@ -470,7 +475,7 @@ impl DaemonEngine {
         let variant_changed = new_variant != self.touchbar_variant;
         if variant_changed {
             self.touchbar_variant = new_variant;
-            self.client = None;
+            self.clients.clear();
         }
         if geom_changed || variant_changed {
             self.fallback = FallbackStrip::with_esc(
@@ -499,12 +504,16 @@ impl DaemonEngine {
             for (path, name) in kbd.rescan() {
                 println!("pleamar-dfrd · input {} ({:?})", path.display(), name);
             }
-            if let Some(conn) = self.client.as_mut()
-                && DaemonMessage::FnState(kbd.is_fn_held())
+            let held = kbd.is_fn_held();
+            while let Some(conn) = self.clients.last_mut() {
+                if DaemonMessage::FnState(held)
                     .write_to(&mut conn.stream)
                     .is_err()
-            {
-                self.client = None;
+                {
+                    self.clients.pop();
+                } else {
+                    break;
+                }
             }
         }
 
@@ -562,13 +571,13 @@ impl DaemonEngine {
             if self.config.debug_touch {
                 eprintln!("pleamar-dfrd · fn_held={held}");
             }
-            if let Some(conn) = self.client.as_mut()
+            if let Some(conn) = self.clients.last_mut()
                 && DaemonMessage::FnState(held)
                     .write_to(&mut conn.stream)
                     .is_err()
             {
-                self.client = None;
-                self.render_fallback();
+                self.clients.pop();
+                self.sync_after_active_client_change(now);
             }
         }
     }
@@ -648,10 +657,16 @@ impl DaemonEngine {
                     if stream.set_nonblocking(true).is_err() {
                         continue;
                     }
-                    self.client = Some(ClientConn {
+                    if self.clients.len() >= MAX_CLIENTS {
+                        self.clients.remove(0);
+                    }
+                    self.clients.push(ClientConn {
                         stream,
                         rx_acc: FrameAccumulator::new(),
                         pending_rx: VecDeque::new(),
+                        last_config: None,
+                        last_phys_frame: None,
+                        last_dirty_rect: None,
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -681,6 +696,7 @@ impl DaemonEngine {
         }
 
         let mut fallback_dirty = false;
+        let mut active_dropped = false;
         let lw = self.geometry.logical_width;
         let lh = self.geometry.logical_height;
 
@@ -723,11 +739,11 @@ impl DaemonEngine {
                     ev.y,
                     ev.norm_x,
                     ev.norm_y,
-                    self.client.is_some()
+                    !self.clients.is_empty()
                 );
             }
 
-            if let Some(conn) = self.client.as_mut() {
+            if let Some(conn) = self.clients.last_mut() {
                 let mut drop_client = false;
                 if let Err(err) = DaemonMessage::Touch(ev).write_to(&mut conn.stream)
                     && matches!(err, IpcError::Disconnected | IpcError::Io(_))
@@ -735,8 +751,8 @@ impl DaemonEngine {
                     drop_client = true;
                 }
                 if drop_client {
-                    self.client = None;
-                    fallback_dirty = true;
+                    self.clients.pop();
+                    active_dropped = true;
                 }
             } else {
                 fallback_dirty |=
@@ -745,87 +761,153 @@ impl DaemonEngine {
             }
         }
 
-        if self.client.is_none() && fallback_dirty {
-            self.render_fallback();
-        } else if self.client.is_none() {
-            // Client dropped during touch write -> revert to base system config.
-            let base = self.base_user_config.clone();
-            self.apply_user_config(&base, now);
+        if active_dropped {
+            self.sync_after_active_client_change(now);
+        } else if self.clients.is_empty() && fallback_dirty {
             self.render_fallback();
         }
     }
 
     fn poll_client_messages(&mut self, now: Instant) {
-        let Some(conn) = self.client.as_mut() else {
+        if self.clients.is_empty() {
             return;
-        };
+        }
+        let last_idx = self.clients.len() - 1;
+        let mut disconnected = vec![false; self.clients.len()];
 
-        let mut disconnected = false;
-        match conn.rx_acc.feed_nonblocking(&mut conn.stream) {
-            Ok(_) => loop {
-                match conn.rx_acc.pop_client_message() {
-                    Ok(Some(msg)) => conn.pending_rx.push_back(msg),
-                    Ok(None) => break,
-                    Err(_) => {
-                        disconnected = true;
-                        break;
+        for idx in 0..self.clients.len() {
+            let is_active = idx == last_idx;
+            let msgs: Vec<ClientMessage> = {
+                let conn = &mut self.clients[idx];
+                match conn.rx_acc.feed_nonblocking(&mut conn.stream) {
+                    Ok(_) => loop {
+                        match conn.rx_acc.pop_client_message() {
+                            Ok(Some(msg)) => conn.pending_rx.push_back(msg),
+                            Ok(None) => break,
+                            Err(_) => {
+                                disconnected[idx] = true;
+                                break;
+                            }
+                        }
+                    },
+                    Err(IpcError::Disconnected | IpcError::Protocol(_)) => {
+                        disconnected[idx] = true;
+                    }
+                    Err(IpcError::Io(_)) => {}
+                }
+                conn.pending_rx.drain(..).collect()
+            };
+
+            for msg in msgs {
+                match msg {
+                    ClientMessage::SubmitFrame {
+                        width,
+                        height,
+                        format,
+                        dirty_rect,
+                        pixels,
+                    } => {
+                        let expected = self.geometry.physical_dimensions();
+                        if (width, height) == expected && format == self.geometry.pixel_format {
+                            let frame = Arc::new(pixels);
+                            self.clients[idx].last_phys_frame = Some(Arc::clone(&frame));
+                            self.clients[idx].last_dirty_rect = dirty_rect;
+                            if is_active {
+                                self.present_physical_frame(frame, dirty_rect);
+                            }
+                        }
+                    }
+                    ClientMessage::EmitKey { key, action } => {
+                        if is_active {
+                            if let Some(bl) = self.backlight.as_deref_mut() {
+                                let _ = self.oled_power.note_activity(now, bl);
+                            }
+                            let _ = self.keys.emit_key(key, action);
+                        }
+                    }
+                    ClientMessage::SetBrightness(level) => {
+                        if is_active && let Some(bl) = self.backlight.as_deref_mut() {
+                            let _ = self.oled_power.set_active_brightness(level, bl);
+                        }
+                    }
+                    ClientMessage::SetBlanked(blanked) => {
+                        if is_active && let Some(bl) = self.backlight.as_deref_mut() {
+                            let _ = bl.set_blanked(blanked);
+                        }
+                    }
+                    ClientMessage::ApplyConfig(cfg) => {
+                        self.clients[idx].last_config = Some(cfg.clone());
+                        if is_active {
+                            self.apply_user_config(&cfg, now);
+                        }
+                    }
+                    ClientMessage::Ping => {
+                        let _ = DaemonMessage::Pong.write_to(&mut self.clients[idx].stream);
                     }
                 }
-            },
-            Err(IpcError::Disconnected | IpcError::Protocol(_)) => {
-                disconnected = true;
             }
-            Err(IpcError::Io(_)) => {}
         }
 
-        let msgs: Vec<ClientMessage> = conn.pending_rx.drain(..).collect();
-        for msg in msgs {
-            match msg {
-                ClientMessage::SubmitFrame {
-                    width,
-                    height,
-                    format,
-                    dirty_rect,
-                    pixels,
-                } => {
-                    let expected = self.geometry.physical_dimensions();
-                    if (width, height) == expected && format == self.geometry.pixel_format {
-                        self.present_physical_frame(pixels, dirty_rect);
-                    }
-                }
-                ClientMessage::EmitKey { key, action } => {
-                    if let Some(bl) = self.backlight.as_deref_mut() {
-                        let _ = self.oled_power.note_activity(now, bl);
-                    }
-                    let _ = self.keys.emit_key(key, action);
-                }
-                ClientMessage::SetBrightness(level) => {
-                    if let Some(bl) = self.backlight.as_deref_mut() {
-                        let _ = self.oled_power.set_active_brightness(level, bl);
-                    }
-                }
-                ClientMessage::SetBlanked(blanked) => {
-                    if let Some(bl) = self.backlight.as_deref_mut() {
-                        let _ = bl.set_blanked(blanked);
-                    }
-                }
-                ClientMessage::ApplyConfig(cfg) => {
-                    self.apply_user_config(&cfg, now);
-                }
-                ClientMessage::Ping => {
-                    if let Some(c) = self.client.as_mut() {
-                        let _ = DaemonMessage::Pong.write_to(&mut c.stream);
-                    }
-                }
+        let active_disconnected = disconnected[last_idx];
+        if disconnected.iter().any(|&d| d) {
+            let mut idx = 0;
+            self.clients.retain(|_| {
+                let keep = !disconnected[idx];
+                idx += 1;
+                keep
+            });
+            if active_disconnected {
+                self.sync_after_active_client_change(now);
             }
         }
+    }
 
-        if disconnected {
-            self.client = None;
-            let base = self.base_user_config.clone();
-            self.apply_user_config(&base, now);
-            self.render_fallback();
+    fn sync_after_active_client_change(&mut self, now: Instant) {
+        let fn_held = self.keyboard.as_ref().map(KeyboardMonitor::is_fn_held);
+
+        while !self.clients.is_empty() {
+            let (cfg, frame, dirty) = {
+                let conn = self.clients.last().expect("non-empty clients");
+                (
+                    conn.last_config
+                        .clone()
+                        .unwrap_or_else(|| self.base_user_config.clone()),
+                    conn.last_phys_frame.clone(),
+                    conn.last_dirty_rect,
+                )
+            };
+            self.apply_user_config(&cfg, now);
+            let (brightness, blanked) = self.read_power_state();
+
+            let conn = self.clients.last_mut().expect("non-empty clients");
+            if let Some(held) = fn_held
+                && DaemonMessage::FnState(held)
+                    .write_to(&mut conn.stream)
+                    .is_err()
+            {
+                self.clients.pop();
+                continue;
+            }
+            let power = DaemonMessage::PowerState {
+                brightness,
+                blanked,
+            };
+            if power.write_to(&mut conn.stream).is_err() {
+                self.clients.pop();
+                continue;
+            }
+
+            if let Some(frame) = frame {
+                self.present_physical_frame(frame, dirty);
+            } else {
+                self.render_fallback();
+            }
+            return;
         }
+
+        let base = self.base_user_config.clone();
+        self.apply_user_config(&base, now);
+        self.render_fallback();
     }
 
     /// Validates, clamps, and applies a [`UserConfig`] snapshot dynamically.
@@ -888,12 +970,12 @@ impl DaemonEngine {
         )
         .is_ok()
         {
-            let frame = self.fallback_phys_scratch.clone();
+            let frame = Arc::new(self.fallback_phys_scratch.clone());
             self.present_physical_frame(frame, None);
         }
     }
 
-    fn present_physical_frame(&mut self, phys_pixels: Vec<u8>, dirty_rect: Option<[u32; 4]>) {
+    fn present_physical_frame(&mut self, phys_pixels: Arc<Vec<u8>>, dirty_rect: Option<[u32; 4]>) {
         self.cached_phys_frame = Some(phys_pixels);
         self.present_cached_with_dirty(dirty_rect);
     }

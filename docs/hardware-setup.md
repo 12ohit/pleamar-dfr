@@ -101,6 +101,7 @@ pleamar-dfr config set oled.dim_after_secs 30
 ### CLI Flags & Environment Variables
 
 - **`pleamar-dfr` flags:** `--scene PATH`, `--socket PATH`, `--check PATH`, `--grammar`, `--docs [TOPIC]`, `--install-skill`, `--fps N`, `--seconds SECS`, `--reduced-motion`, `--no-permissions`, `--init-config`, `--check-config [PATH]`, `config get KEY`, `config set KEY VAL`, `-h`/`--help`, `-V`/`--version`.
+  - Running `pleamar-dfr --scene PATH` while `pleamar-dfr.service` is already running temporarily takes foreground focus in `pleamar-dfrd` (holding earlier clients in standby) and restores the background session automatically when the `--scene` process exits.
 - **`pleamar-dfrd` flags:** `--socket PATH`, `--socket-mode OCTAL`, `--simulator`, `--snapshot PATH`, `--touchbar-variant auto|t1|t2_no_esc|t2_esc|apple_silicon` (requires `--simulator`), `--orientation 0|90|180|270`, `--touch-orientation 0|90|180|270`, `--debug-touch`, `-h`/`--help`, `-V`/`--version`.
 - **Environment variables:**
   - `PLEAMAR_DFR_SCENE`: overrides default `.plm` scene path (below `--scene`).
