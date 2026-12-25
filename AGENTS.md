@@ -60,6 +60,7 @@ cargo run -p pleamar-dfr -- --check-config
 - **Compile-time embedded assets**:
   - `crates/pleamar-dfr/src/skill.rs` embeds `skill/SKILL.md`, `docs/authoring-plm.md`, and `docs/hardware-setup.md` via `include_str!`.
   - `crates/pleamar-dfr-setup/src/main.rs` embeds `systemd/*`, `themes/default/*`, `LICENSE`, and `NOTICE` via `include_bytes!`.
+- **User & AI documentation**: Whenever changes affect user-facing behavior in `pleamar-dfr`, `pleamar-dfrd`, or `pleamar-dfr-setup`—such as CLI flags, environment variables, daemon/IPC lifecycle behavior, `.plm`/Luau capabilities, hardware support, or install/upgrade steps—update the relevant documentation (`README.md`, `docs/hardware-setup.md`, `docs/authoring-plm.md`, `skill/SKILL.md`, and `ARCHITECTURE.md` for design changes) so users and AI agents (via `--docs` and `--install-skill`) have accurate, up-to-date guidance.
 - **Config schema & CLI**: Any changes to `config.toml` keys, defaults, or clamping bounds must stay aligned across `config` parsing/validation, `pleamar-dfr --init-config` / `config get|set`, IPC `ApplyConfig`, `docs/hardware-setup.md`, and `skill/SKILL.md`.
 - **Packaging**: Adding/renaming binaries, units, udev rules, docs, or theme files requires updating `crates/pleamar-dfr/Cargo.toml` (`deb`/`generate-rpm`), `crates/pleamar-dfr-setup/src/main.rs`, `.github/workflows/release.yml`, `packaging/`, and `flake.nix`.
 
