@@ -1,12 +1,13 @@
 //! `pleamar::Platform` and `pleamar::Frames` offscreen implementation,
 //! staging texture readback, rotation, touch forwarding, and action watching.
 
-use crate::{FnStateSource, RenderConfig, RenderError, RenderShutdown, Result};
+use crate::{FnStateSource, PixelShiftSource, RenderConfig, RenderError, RenderShutdown, Result};
 use pleamar::scene::{Surface, ToRender};
 use pleamar::{Frames, NewSheet, Platform, PlatformWindow, Target, View, wgpu};
 use pleamar_dfr_hal::{
     DisplayBackend, DisplayGeometry, FrameSlice, KeyAction, KeyCode, KeyEmitter, Orientation,
-    PixelFormat, TouchEvent, TouchInputBackend, TouchPhase, TouchbarVariant, transform_frame,
+    PixelFormat, PixelShiftSettings, TouchEvent, TouchInputBackend, TouchPhase, TouchbarVariant,
+    transform_frame,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -138,11 +139,46 @@ pub fn run_scene(
         config.touch_poll_interval,
         config.fn_state_source,
         config.touchbar_variant,
+        config.pixel_shift,
+        config.pixel_shift_source,
         shutdown,
     );
     pleamar::provide_platform(Box::new(platform));
     pleamar::run_with(args);
     Ok(())
+}
+
+/// Computes the `(fact_name, value_string)` pairs pushed to Pleamar for the active
+/// `[pixel_shift]` configuration and display `geometry`.
+#[must_use]
+pub fn safe_area_facts(
+    geometry: DisplayGeometry,
+    settings: &PixelShiftSettings,
+) -> [(&'static str, String); 5] {
+    let safe = settings.safe_area(geometry.logical_width, geometry.logical_height);
+    [
+        (
+            "pixel_shift_enabled",
+            if settings.enabled { "true" } else { "false" }.to_owned(),
+        ),
+        ("safe_inset_x", safe.inset_x.to_string()),
+        ("safe_inset_y", safe.inset_y.to_string()),
+        ("safe_width", safe.width.to_string()),
+        ("safe_height", safe.height.to_string()),
+    ]
+}
+
+fn send_safe_area_facts(
+    to_render: &Sender<ToRender>,
+    geometry: DisplayGeometry,
+    settings: &PixelShiftSettings,
+) -> bool {
+    for (name, value) in safe_area_facts(geometry, settings) {
+        if to_render.send(ToRender::ExternalFact(name, value)).is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 /// Custom [`pleamar::Platform`] hosting the offscreen Touch Bar sheet.
@@ -156,6 +192,8 @@ pub struct DfrPlatform {
     touch_poll_interval: Duration,
     fn_state_source: Option<FnStateSource>,
     touchbar_variant: Option<TouchbarVariant>,
+    pixel_shift: PixelShiftSettings,
+    pixel_shift_source: Option<PixelShiftSource>,
     shutdown: RenderShutdown,
 }
 
@@ -173,6 +211,8 @@ impl DfrPlatform {
         touch_poll_interval: Duration,
         fn_state_source: Option<FnStateSource>,
         touchbar_variant: Option<TouchbarVariant>,
+        pixel_shift: PixelShiftSettings,
+        pixel_shift_source: Option<PixelShiftSource>,
         shutdown: RenderShutdown,
     ) -> Self {
         Self {
@@ -185,6 +225,8 @@ impl DfrPlatform {
             touch_poll_interval,
             fn_state_source,
             touchbar_variant,
+            pixel_shift,
+            pixel_shift_source,
             shutdown,
         }
     }
@@ -256,6 +298,7 @@ impl Platform for DfrPlatform {
             }
             .to_owned(),
         ));
+        let _ = send_safe_area_facts(&to_render, geometry, &self.pixel_shift);
 
         if let Some(emitter) = self.key_emitter.clone() {
             spawn_action_watcher(
@@ -279,6 +322,12 @@ impl Platform for DfrPlatform {
                         if held { "true" } else { "false" }.to_owned(),
                     ))
                     .is_err()
+            {
+                return;
+            }
+            if let Some(ps_src) = &self.pixel_shift_source
+                && let Some(settings) = ps_src()
+                && !send_safe_area_facts(&to_render, geometry, &settings)
             {
                 return;
             }

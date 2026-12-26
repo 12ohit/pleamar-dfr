@@ -1,8 +1,11 @@
 use pleamar::scene::ToRender;
-use pleamar_dfr_hal::{KeyAction, KeyCode, Orientation, TouchEvent, TouchPhase};
+use pleamar_dfr_hal::{
+    DisplayGeometry, KeyAction, KeyCode, Orientation, PixelShiftSettings, TouchEvent, TouchPhase,
+};
 use pleamar_dfr_render::host::TouchBridge;
 use pleamar_dfr_render::{
-    ActionEvent, parse_action_value, parse_watch_line, rotate_dirty_rect, validate_scene,
+    ActionEvent, parse_action_value, parse_watch_line, rotate_dirty_rect, safe_area_facts,
+    validate_scene,
 };
 use std::path::Path;
 
@@ -148,4 +151,53 @@ fn parse_watch_lines_and_actions() {
     );
     assert_eq!(parse_watch_line("fact other 1", "dfr_"), None);
     assert_eq!(parse_watch_line("? error", "dfr_"), None);
+}
+
+#[test]
+fn safe_area_facts_reflect_pixel_shift_state() {
+    let intel = DisplayGeometry::macbook_intel_2170x60();
+    let enabled = PixelShiftSettings::default();
+    assert_eq!(
+        safe_area_facts(intel, &enabled),
+        [
+            ("pixel_shift_enabled", "true".to_owned()),
+            ("safe_inset_x", "2".to_owned()),
+            ("safe_inset_y", "1".to_owned()),
+            ("safe_width", "2166".to_owned()),
+            ("safe_height", "58".to_owned()),
+        ]
+    );
+
+    let disabled = PixelShiftSettings {
+        enabled: false,
+        ..enabled
+    };
+    assert_eq!(
+        safe_area_facts(intel, &disabled),
+        [
+            ("pixel_shift_enabled", "false".to_owned()),
+            ("safe_inset_x", "0".to_owned()),
+            ("safe_inset_y", "0".to_owned()),
+            ("safe_width", "2170".to_owned()),
+            ("safe_height", "60".to_owned()),
+        ]
+    );
+
+    let apple = DisplayGeometry::apple_silicon_2008x64();
+    let max_shift = PixelShiftSettings {
+        enabled: true,
+        max_shift_x_px: 8,
+        max_shift_y_px: 4,
+        step_interval_secs: 60,
+    };
+    assert_eq!(
+        safe_area_facts(apple, &max_shift),
+        [
+            ("pixel_shift_enabled", "true".to_owned()),
+            ("safe_inset_x", "8".to_owned()),
+            ("safe_inset_y", "4".to_owned()),
+            ("safe_width", "1992".to_owned()),
+            ("safe_height", "56".to_owned()),
+        ]
+    );
 }

@@ -49,7 +49,7 @@
    systemctl --user enable --now pleamar-dfr.service
    ```
 
-When no user session is active (e.g. TTY or GDM/SDDM/greetd login screen), `pleamar-dfrd` automatically renders a built-in fallback strip matching `themes/default/` (`esc` + `F1–F12` on `t1` / `t2_no_esc`, or `F1–F12` only on `t2_esc` / `apple_silicon` models with a physical Escape key).
+When no user session is active (e.g. TTY or GDM/SDDM/greetd login screen), `pleamar-dfrd` automatically renders a built-in fallback strip matching `themes/default/` (`esc` + `F1–F12` on `t1` / `t2_no_esc`, or `F1–F12` only on `t2_esc` / `apple_silicon` models with a physical Escape key). The fallback strip automatically scales into the active `[pixel_shift]` safe insets so fallback buttons are never cropped during orbital pixel shifting.
 
 ---
 
@@ -68,7 +68,7 @@ When no user session is active (e.g. TTY or GDM/SDDM/greetd login screen), `plea
 `pleamar-dfrd` enables OLED protections by default and loads optional TOML settings from `/etc/pleamar-dfr/config.toml` (system/TTY fallback defaults) overridden dynamically by your user config at `~/.config/pleamar-dfr/config.toml` (`$XDG_CONFIG_HOME/pleamar-dfr/config.toml`):
 
 - **Idle Dim & Blank (`OledPowerManager`):** Smoothly dims the **Touch Bar OLED backlight** after `45s` (`[oled].dim_after_secs`, `0` or `5..=3600`, fade `[oled].fade_duration_ms` `0..=5000`, target `[oled].dim_brightness` `0.02..=0.80`) and blanks the Touch Bar OLED panel after `60s` (`[oled].blank_after_secs`, `0` or `10..=7200`), staying awake while you type on the keyboard (`[oled].wake_on_keyboard`) or use a mouse/trackpad (`[oled].wake_on_pointer`). Waking from a blanked Touch Bar via touch swallows the waking tap by default (`[oled].suppress_wake_touch = true`).
-- **Periodic Pixel Shift (`PixelShiftManager`):** Shifts rendered frames by `±2×1 px` (`[pixel_shift].max_shift_x_px` `0..=8`, `max_shift_y_px` `0..=4`) on a `60s` orbital schedule (`[pixel_shift].step_interval_secs` `5..=3600`) with OLED-black border fill and inverse touch coordinate compensation (`[pixel_shift].enabled = false` disables it).
+- **Periodic Pixel Shift (`PixelShiftManager`):** Shifts rendered frames by `±2×1 px` (`[pixel_shift].max_shift_x_px` `0..=8`, `max_shift_y_px` `0..=4`) on a `60s` orbital schedule (`[pixel_shift].step_interval_secs` `5..=3600`) with OLED-black border fill and inverse touch coordinate compensation (`[pixel_shift].enabled = false` disables it). `pleamar-dfr` also pushes live safe-area facts (`pixel_shift_enabled`, `safe_inset_x`, `safe_inset_y`, `safe_width`, `safe_height`) to `.plm` / `.luau` scenes so layouts adapt immediately when `[pixel_shift]` settings change.
 - **Adaptive Brightness:** Scales the **Touch Bar OLED backlight** with the **primary display backlight** (`[oled].adaptive_brightness`, floor `[oled].min_adaptive_brightness` `0.05..=1.0`, ceiling `[oled].active_brightness` `0.05..=1.0`).
 
 Manage and validate `config.toml` with `pleamar-dfr` (edits hot-reload automatically; syntax errors keep the last-known-good config):
@@ -100,7 +100,7 @@ pleamar-dfr config set oled.dim_after_secs 30
 
 ### CLI Flags & Environment Variables
 
-- **`pleamar-dfr` flags:** `--scene PATH`, `--socket PATH`, `--check PATH`, `--grammar`, `--docs [TOPIC]`, `--install-skill`, `--fps N`, `--seconds SECS`, `--reduced-motion`, `--no-permissions`, `--init-config`, `--check-config [PATH]`, `config get KEY`, `config set KEY VAL`, `-h`/`--help`, `-V`/`--version`.
+- **`pleamar-dfr` flags:** `--scene PATH`, `--socket PATH`, `--check PATH`, `--grammar`, `--docs [TOPIC]`, `--install-skill`, `--fps N`, `--seconds SECS`, `--reduced-motion`, `--no-permissions`, `--init-config`, `--check-config [PATH]`, `config get KEY`, `config set KEY VAL`, `snapshot PATH`, `-h`/`--help`, `-V`/`--version`.
   - Running `pleamar-dfr --scene PATH` while `pleamar-dfr.service` is already running temporarily takes foreground focus in `pleamar-dfrd` (holding earlier clients in standby) and restores the background session automatically when the `--scene` process exits.
 - **`pleamar-dfrd` flags:** `--socket PATH`, `--socket-mode OCTAL`, `--simulator`, `--snapshot PATH`, `--touchbar-variant auto|t1|t2_no_esc|t2_esc|apple_silicon` (requires `--simulator`), `--orientation 0|90|180|270`, `--touch-orientation 0|90|180|270`, `--debug-touch`, `-h`/`--help`, `-V`/`--version`.
 - **Environment variables:**
@@ -124,10 +124,12 @@ pleamar-dfrd --simulator --touchbar-variant apple_silicon --socket /tmp/dfrd.soc
 pleamar-dfr --socket /tmp/dfrd.sock --scene themes/default/touchbar.plm
 ```
 
-### Validate a Custom `.plm` Scene
+### Validate a Custom `.plm` Scene & Capture Live Snapshots
 ```bash
 pleamar-dfr --check ~/.config/pleamar-dfr/touchbar.plm
+pleamar-dfr snapshot /tmp/touchbar-live.png
 ```
+`pleamar-dfr snapshot <PATH>` captures the currently displayed logical `RGBA8888` frame from `pleamar-dfrd` (active user scene or fallback strip) without disrupting or disconnecting the running session.
 
 ### Common Issues
 - **`failed to open DRM Touch Bar`:** Check `dmesg | grep -iE 'appletbdrm|adp|bce|ibridge'`, ensure another compositor or `tiny-dfr` is not holding DRM master, and verify `/dev/dri/card*` exists.

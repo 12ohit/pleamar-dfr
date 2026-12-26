@@ -91,6 +91,73 @@ pub struct PixelShiftSettings {
     pub step_interval_secs: u64,
 }
 
+/// Unclipped logical safe area remaining under the active pixel-shift settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SafeArea {
+    /// Horizontal margin inset from left and right edges in logical pixels.
+    pub inset_x: u16,
+    /// Vertical margin inset from top and bottom edges in logical pixels.
+    pub inset_y: u16,
+    /// Safe logical width (`logical_width.saturating_sub(2 * inset_x)`).
+    pub width: u32,
+    /// Safe logical height (`logical_height.saturating_sub(2 * inset_y)`).
+    pub height: u32,
+}
+
+pub(crate) const fn compute_safe_insets(enabled: bool, max_x: u16, max_y: u16) -> (u16, u16) {
+    if !enabled {
+        return (0, 0);
+    }
+    let ix = if max_x > MAX_PIXEL_SHIFT_X {
+        MAX_PIXEL_SHIFT_X
+    } else {
+        max_x
+    };
+    let iy = if max_y > MAX_PIXEL_SHIFT_Y {
+        MAX_PIXEL_SHIFT_Y
+    } else {
+        max_y
+    };
+    (ix, iy)
+}
+
+pub(crate) const fn compute_safe_area(
+    enabled: bool,
+    max_x: u16,
+    max_y: u16,
+    logical_width: u32,
+    logical_height: u32,
+) -> SafeArea {
+    let (inset_x, inset_y) = compute_safe_insets(enabled, max_x, max_y);
+    SafeArea {
+        inset_x,
+        inset_y,
+        width: logical_width.saturating_sub(2 * inset_x as u32),
+        height: logical_height.saturating_sub(2 * inset_y as u32),
+    }
+}
+
+impl PixelShiftSettings {
+    /// Returns `(inset_x, inset_y)` in logical pixels that remain unclipped across
+    /// the full orbital pixel-shift sweep (`(0, 0)` when disabled).
+    #[must_use]
+    pub const fn safe_insets(&self) -> (u16, u16) {
+        compute_safe_insets(self.enabled, self.max_shift_x_px, self.max_shift_y_px)
+    }
+
+    /// Computes the unclipped logical [`SafeArea`] for a panel of `logical_width` × `logical_height`.
+    #[must_use]
+    pub const fn safe_area(&self, logical_width: u32, logical_height: u32) -> SafeArea {
+        compute_safe_area(
+            self.enabled,
+            self.max_shift_x_px,
+            self.max_shift_y_px,
+            logical_width,
+            logical_height,
+        )
+    }
+}
+
 impl Default for PixelShiftSettings {
     fn default() -> Self {
         Self {

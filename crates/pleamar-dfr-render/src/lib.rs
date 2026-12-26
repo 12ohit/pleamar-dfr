@@ -5,10 +5,11 @@ pub mod host;
 
 pub use host::{
     ActionEvent, DfrPlatform, OffscreenFrames, SceneSummary, parse_action_value, parse_watch_line,
-    print_grammar, print_upstream_docs, rotate_dirty_rect, run_scene, validate_scene,
+    print_grammar, print_upstream_docs, rotate_dirty_rect, run_scene, safe_area_facts,
+    validate_scene,
 };
 
-use pleamar_dfr_hal::{HalError, TouchbarVariant};
+use pleamar_dfr_hal::{HalError, PixelShiftSettings, TouchbarVariant};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,6 +18,9 @@ use std::time::Duration;
 
 /// Polled source of external hardware `Fn` key state changes (`Some(true/false)` when changed).
 pub type FnStateSource = Arc<dyn Fn() -> Option<bool> + Send + Sync>;
+
+/// Polled source of live `[pixel_shift]` config updates (`Some(settings)` when changed).
+pub type PixelShiftSource = Arc<dyn Fn() -> Option<PixelShiftSettings> + Send + Sync>;
 
 /// Configuration for running a `.plm` scene on an offscreen `DisplayBackend`.
 #[derive(Clone)]
@@ -42,6 +46,11 @@ pub struct RenderConfig {
     /// Optional runtime Touch Bar hardware variant (updating `fact touchbar_variant` and
     /// `fact has_physical_esc` in Pleamar). When `None`, inferred from display geometry.
     pub touchbar_variant: Option<TouchbarVariant>,
+    /// Initial `[pixel_shift]` settings used to compute `fact pixel_shift_enabled`,
+    /// `fact safe_inset_x`, `fact safe_inset_y`, `fact safe_width`, and `fact safe_height`.
+    pub pixel_shift: PixelShiftSettings,
+    /// Optional polled source of live `[pixel_shift]` config updates.
+    pub pixel_shift_source: Option<PixelShiftSource>,
 }
 
 impl fmt::Debug for RenderConfig {
@@ -57,6 +66,8 @@ impl fmt::Debug for RenderConfig {
             .field("touch_poll_interval", &self.touch_poll_interval)
             .field("has_fn_state_source", &self.fn_state_source.is_some())
             .field("touchbar_variant", &self.touchbar_variant)
+            .field("pixel_shift", &self.pixel_shift)
+            .field("has_pixel_shift_source", &self.pixel_shift_source.is_some())
             .finish()
     }
 }
@@ -76,6 +87,8 @@ impl RenderConfig {
             touch_poll_interval: Duration::from_millis(4),
             fn_state_source: None,
             touchbar_variant: None,
+            pixel_shift: PixelShiftSettings::default(),
+            pixel_shift_source: None,
         }
     }
 }

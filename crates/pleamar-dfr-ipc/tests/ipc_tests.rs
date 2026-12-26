@@ -198,3 +198,26 @@ fn ipc_client_hal_adapters_round_trip_over_unix_socket() {
     server.join().unwrap();
     let _ = std::fs::remove_file(&sock);
 }
+
+#[test]
+fn snapshot_message_roundtrip() {
+    let msgs = vec![ClientMessage::RequestSnapshot];
+    for msg in msgs {
+        let mut buf = Vec::new();
+        msg.write_to(&mut buf).unwrap();
+        let mut cur = std::io::Cursor::new(buf);
+        let decoded = ClientMessage::read_from(&mut cur).unwrap();
+        assert_eq!(msg, decoded);
+    }
+
+    let snap = DaemonMessage::Snapshot {
+        width: 4,
+        height: 2,
+        pixels: vec![0xAAu8; 4 * 2 * 4],
+    };
+    let mut buf = Vec::new();
+    snap.write_to(&mut buf).unwrap();
+    let mut cur = std::io::Cursor::new(buf);
+    let decoded = DaemonMessage::read_from(&mut cur).unwrap();
+    assert_eq!(snap, decoded);
+}

@@ -2,10 +2,10 @@ use pleamar_dfr_hal::png::encode_rgba_png;
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyAction, KeyCode,
     KeyEmitter, LoggedKeyEvent, Orientation, PixelFormat, PixelShiftConfig, PixelShiftManager,
-    SimulatorBackend, SimulatorConfig, TouchInputBackend, TouchPhase, UserConfig,
-    apply_pixel_shift, convert_pixel, load_layered_config, map_logical_to_physical_norm,
-    map_physical_to_logical, map_physical_to_logical_norm, render_default_test_strip,
-    transform_frame, transform_frame_to_vec, update_config_file_key,
+    PixelShiftSettings, SafeArea, SimulatorBackend, SimulatorConfig, TouchInputBackend, TouchPhase,
+    UserConfig, apply_pixel_shift, convert_pixel, load_layered_config,
+    map_logical_to_physical_norm, map_physical_to_logical, map_physical_to_logical_norm,
+    render_default_test_strip, transform_frame, transform_frame_to_vec, update_config_file_key,
 };
 use std::time::{Duration, Instant};
 
@@ -426,4 +426,62 @@ fn config_toml_parse_clamp_layer_and_atomic_update() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pixel_shift_safe_area_adapts_to_enabled_disabled_and_bounds() {
+    let default_ps = PixelShiftSettings::default();
+    assert_eq!(default_ps.safe_insets(), (2, 1));
+    assert_eq!(
+        default_ps.safe_area(2170, 60),
+        SafeArea {
+            inset_x: 2,
+            inset_y: 1,
+            width: 2166,
+            height: 58,
+        }
+    );
+
+    let disabled_ps = PixelShiftSettings {
+        enabled: false,
+        ..default_ps
+    };
+    assert_eq!(disabled_ps.safe_insets(), (0, 0));
+    assert_eq!(
+        disabled_ps.safe_area(2170, 60),
+        SafeArea {
+            inset_x: 0,
+            inset_y: 0,
+            width: 2170,
+            height: 60,
+        }
+    );
+
+    let oversized_ps = PixelShiftSettings {
+        enabled: true,
+        max_shift_x_px: 50,
+        max_shift_y_px: 20,
+        step_interval_secs: 60,
+    };
+    assert_eq!(oversized_ps.safe_insets(), (8, 4));
+    assert_eq!(
+        oversized_ps.safe_area(2008, 64),
+        SafeArea {
+            inset_x: 8,
+            inset_y: 4,
+            width: 1992,
+            height: 56,
+        }
+    );
+
+    // Small dimensions saturate cleanly to zero without underflow.
+    assert_eq!(
+        oversized_ps.safe_area(10, 6),
+        SafeArea {
+            inset_x: 8,
+            inset_y: 4,
+            width: 0,
+            height: 0,
+        }
+    );
 }

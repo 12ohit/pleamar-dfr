@@ -29,6 +29,13 @@ scene TouchBar {
     fact touchbar_variant: t1 | t2_no_esc | t2_esc | apple_silicon = t2_no_esc
     fact has_physical_esc = false
 
+    // Live OLED pixel-shift safe area updated by pleamar-dfr (defaults match ±2x1 px shift on 2170x60)
+    fact pixel_shift_enabled = true
+    fact safe_inset_x = 2
+    fact safe_inset_y = 1
+    fact safe_width = 2166
+    fact safe_height = 58
+
     // Live audio/media state for icon feedback
     fact media_playing = false
     fact audio_muted = false
@@ -42,15 +49,16 @@ scene TouchBar {
     event fn_tap ->
     event fn_release ->
 
-    // Responsive keycap geometry adapting to panel width/height and Esc visibility
+    // Responsive keycap geometry adapting to safe area, panel size, and Esc visibility
     let bar_w = screen.width
     let bar_h = screen.height
-    let cy = bar_h * 0.5
+    let cy = safe_inset_y + safe_height * 0.5
+    let pad_x = 10
     let key_count = if(has_physical_esc, 12, 13)
-    let key_w = (bar_w - 24 - (key_count - 1) * 12) / key_count
-    let key_h = 44
+    let key_w = (safe_width - 2 * pad_x - (key_count - 1) * 12) / key_count
+    let key_h = min(44, safe_height - 8)
     let key_pitch = key_w + 12
-    let first_cx = 12 + key_w * 0.5
+    let first_cx = safe_inset_x + pad_x + key_w * 0.5
     let zone_w = key_w + 8
     let zone_h = bar_h + 4
     let slot0 = if(has_physical_esc, 0, 1)

@@ -7,6 +7,7 @@ use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyEmitter,
     Orientation, PixelFormat, PixelShiftConfig, PixelShiftManager, TouchEvent, TouchInputBackend,
     TouchPhase, TouchbarVariant, UserConfig, apply_pixel_shift, transform_frame,
+    transform_frame_to_vec,
 };
 use pleamar_dfr_hw::backlight::BacklightConfig;
 use pleamar_dfr_hw::{
@@ -224,13 +225,16 @@ impl DaemonEngine {
             RecoverySupervisor::new_recovering(config.recovery.clone(), now)
         };
         let base_user_config = config.to_user_config();
+        let (inset_x, inset_y) = config.pixel_shift.safe_insets();
         let mut engine = Self {
             touchbar_variant,
             variant_source,
-            fallback: FallbackStrip::with_esc(
+            fallback: FallbackStrip::with_esc_and_insets(
                 geometry.logical_width,
                 geometry.logical_height,
                 !touchbar_variant.has_physical_esc(),
+                inset_x,
+                inset_y,
             ),
             pixel_shift: PixelShiftManager::new(config.pixel_shift.clone(), now),
             oled_power: OledPowerManager::new(config.oled_power.clone(), now),
@@ -478,10 +482,13 @@ impl DaemonEngine {
             self.clients.clear();
         }
         if geom_changed || variant_changed {
-            self.fallback = FallbackStrip::with_esc(
+            let (inset_x, inset_y) = self.config.pixel_shift.safe_insets();
+            self.fallback = FallbackStrip::with_esc_and_insets(
                 new_geom.logical_width,
                 new_geom.logical_height,
                 !new_variant.has_physical_esc(),
+                inset_x,
+                inset_y,
             );
         }
         if new_source == VariantSource::GeometryFallback {
@@ -774,6 +781,8 @@ impl DaemonEngine {
         }
         let last_idx = self.clients.len() - 1;
         let mut disconnected = vec![false; self.clients.len()];
+        let mut snapshot_only = vec![false; self.clients.len()];
+        let mut frame_updated = vec![false; self.clients.len()];
 
         for idx in 0..self.clients.len() {
             let is_active = idx == last_idx;
@@ -812,6 +821,7 @@ impl DaemonEngine {
                             let frame = Arc::new(pixels);
                             self.clients[idx].last_phys_frame = Some(Arc::clone(&frame));
                             self.clients[idx].last_dirty_rect = dirty_rect;
+                            frame_updated[idx] = true;
                             if is_active {
                                 self.present_physical_frame(frame, dirty_rect);
                             }
@@ -844,20 +854,47 @@ impl DaemonEngine {
                     ClientMessage::Ping => {
                         let _ = DaemonMessage::Pong.write_to(&mut self.clients[idx].stream);
                     }
+                    ClientMessage::RequestSnapshot => {
+                        if let Ok((width, height, pixels)) = self.capture_logical_rgba() {
+                            let stream = &mut self.clients[idx].stream;
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                            let _ = DaemonMessage::Snapshot {
+                                width,
+                                height,
+                                pixels,
+                            }
+                            .write_to(stream);
+                        }
+                        snapshot_only[idx] = true;
+                    }
                 }
             }
         }
 
-        let active_disconnected = disconnected[last_idx];
-        if disconnected.iter().any(|&d| d) {
+        let active_disconnected = disconnected[last_idx] && !snapshot_only[last_idx];
+        let active_was_snapshot = snapshot_only[last_idx];
+        if disconnected.iter().any(|&d| d) || snapshot_only.iter().any(|&s| s) {
             let mut idx = 0;
+            let mut last_updated = false;
             self.clients.retain(|_| {
-                let keep = !disconnected[idx];
+                let keep = !disconnected[idx] && !snapshot_only[idx];
+                if keep {
+                    last_updated = frame_updated[idx];
+                }
                 idx += 1;
                 keep
             });
             if active_disconnected {
                 self.sync_after_active_client_change(now);
+            } else if active_was_snapshot
+                && last_updated
+                && let Some((Some(frame), dirty)) = self
+                    .clients
+                    .last()
+                    .map(|c| (c.last_phys_frame.clone(), c.last_dirty_rect))
+            {
+                self.present_physical_frame(frame, dirty);
             }
         }
     }
@@ -933,7 +970,13 @@ impl DaemonEngine {
         if self.config.pixel_shift != prev_pixel_shift {
             let prev_offset = self.pixel_shift.current_offset();
             self.pixel_shift = PixelShiftManager::new(self.config.pixel_shift.clone(), now);
-            if self.pixel_shift.current_offset() != prev_offset {
+            let (inset_x, inset_y) = self.config.pixel_shift.safe_insets();
+            let insets_changed = self.fallback.set_safe_insets(inset_x, inset_y);
+            if self.clients.is_empty()
+                && (insets_changed || self.pixel_shift.current_offset() != prev_offset)
+            {
+                self.render_fallback();
+            } else if self.pixel_shift.current_offset() != prev_offset {
                 self.re_present_cached();
             }
         }
@@ -955,6 +998,26 @@ impl DaemonEngine {
             self.last_adaptive_check = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
             self.poll_adaptive_brightness(now);
         }
+    }
+
+    fn capture_logical_rgba(&self) -> std::result::Result<(u32, u32, Vec<u8>), String> {
+        if let Some(phys) = self.cached_phys_frame.as_ref() {
+            let (pw, ph) = self.geometry.physical_dimensions();
+            return transform_frame_to_vec(
+                phys,
+                pw,
+                ph,
+                self.geometry.pixel_format,
+                PixelFormat::Rgba8888,
+                self.geometry.native_orientation.inverse(),
+            )
+            .map_err(|e| e.to_string());
+        }
+        Ok((
+            self.geometry.logical_width,
+            self.geometry.logical_height,
+            self.fallback.render_rgba(),
+        ))
     }
 
     fn render_fallback(&mut self) {

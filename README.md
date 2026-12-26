@@ -15,7 +15,7 @@ Your layout lives in `~/.config/pleamar-dfr/touchbar.plm` (with optional `touchb
 
 - **Full Declarative Scene Language (`.plm`):** Design pixel-precise Touch Bar layouts from scratch using Pleamar's shapes, SVG `figure`s, gradients, typography, touch zones, and custom **WGSL shaders** or **particles**—no fixed grid or rigid widget templates.
 - **Smooth Spring Physics & Gestures:** Every motion, press, and transition runs on Pleamar's renderer thread with spring physics (`~calm`, custom springs) and direct touch gestures (`press`, `drag`), keeping feedback fluid even under load.
-- **Luau Logic & Live Desktop Awareness:** Pair your scene with `touchbar.luau` to subscribe to **MPRIS media**, **PipeWire audio**, **brightness**, **battery**, **clock**, **network**, **Bluetooth**, and **active window** context—or run your own scripts—then drive reactive visuals and emit real keyboard shortcuts via `/dev/uinput` (`dfr_action`) or switch layers on hardware `Fn` (`fn_held`).
+- **Luau Logic & Live Desktop Awareness:** Pair your scene with `touchbar.luau` to subscribe to **MPRIS media**, **PipeWire audio**, **brightness**, **battery**, **clock**, **network**, **Bluetooth**, and **active window** context—or run your own scripts—then drive reactive visuals, adapt automatically to the detected MacBook variant (`touchbar_variant`, `has_physical_esc`) and live OLED pixel-shift safe area (`safe_width`, `safe_height`, `safe_inset_x`, `safe_inset_y`), and emit real keyboard shortcuts via `/dev/uinput` (`dfr_action`) or switch layers on hardware `Fn` (`fn_held`).
 - **AI-Friendly Out of the Box:** Run `pleamar-dfr --install-skill` to teach your AI coding agent the `.plm` language, Touch Bar dimensions, and simulator workflow so you can describe and iterate on custom Touch Bar setups effortlessly.
 
 Start customizing from the built-in theme, or initialize `~/.config/pleamar-dfr/config.toml` for OLED timeouts, brightness, wake triggers, and pixel shift:
@@ -76,7 +76,7 @@ cargo build --release --workspace
 sudo ./target/release/pleamar-dfr-setup install --bin-dir target/release
 ```
 
-When upgrading an already-running install, restart the services (`sudo systemctl restart pleamar-dfrd.service` and `systemctl --user restart pleamar-dfr.service`) to load the updated binaries. You can also preview another layout live without stopping `pleamar-dfr.service` via `pleamar-dfr --scene /path/to/scene.plm` (the background service resumes automatically on exit).
+When upgrading an already-running install, restart the services (`sudo systemctl restart pleamar-dfrd.service` and `systemctl --user restart pleamar-dfr.service`) to load the updated binaries. You can also preview another layout live without stopping `pleamar-dfr.service` via `pleamar-dfr --scene /path/to/scene.plm` (the background service resumes automatically on exit), or capture a live PNG snapshot of whatever is currently displayed via `pleamar-dfr snapshot /tmp/touchbar-live.png`.
 
 ### Packaging Manifests
 

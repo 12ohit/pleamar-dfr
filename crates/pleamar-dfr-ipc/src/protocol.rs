@@ -19,12 +19,14 @@ const TAG_CLIENT_BRIGHTNESS: u8 = 3;
 const TAG_CLIENT_BLANKED: u8 = 4;
 const TAG_CLIENT_PING: u8 = 5;
 const TAG_CLIENT_APPLY_CONFIG: u8 = 6;
+const TAG_CLIENT_SNAPSHOT: u8 = 7;
 
 const TAG_DAEMON_HELLO: u8 = 101;
 const TAG_DAEMON_TOUCH: u8 = 102;
 const TAG_DAEMON_POWER: u8 = 103;
 const TAG_DAEMON_PONG: u8 = 104;
 const TAG_DAEMON_FN: u8 = 105;
+const TAG_DAEMON_SNAPSHOT: u8 = 106;
 
 /// Messages sent from the user-session renderer (`pleamar-dfr`) to `pleamar-dfrd`.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +46,7 @@ pub enum ClientMessage {
     SetBlanked(bool),
     ApplyConfig(UserConfig),
     Ping,
+    RequestSnapshot,
 }
 
 /// Messages sent from `pleamar-dfrd` to the connected user-session client.
@@ -63,6 +66,11 @@ pub enum DaemonMessage {
     },
     FnState(bool),
     Pong,
+    Snapshot {
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+    },
 }
 
 impl ClientMessage {
@@ -113,6 +121,7 @@ impl ClientMessage {
                 TAG_CLIENT_APPLY_CONFIG
             }
             Self::Ping => TAG_CLIENT_PING,
+            Self::RequestSnapshot => TAG_CLIENT_SNAPSHOT,
         };
         write_raw_frame(writer, tag, &buf)
     }
@@ -163,6 +172,7 @@ impl ClientMessage {
             TAG_CLIENT_BLANKED => Ok(Self::SetBlanked(cur.read_u8()? != 0)),
             TAG_CLIENT_APPLY_CONFIG => Ok(Self::ApplyConfig(decode_user_config(&mut cur)?)),
             TAG_CLIENT_PING => Ok(Self::Ping),
+            TAG_CLIENT_SNAPSHOT => Ok(Self::RequestSnapshot),
             other => Err(IpcError::Protocol(format!("unknown client tag {other}"))),
         }
     }
@@ -213,6 +223,17 @@ impl DaemonMessage {
                 TAG_DAEMON_FN
             }
             Self::Pong => TAG_DAEMON_PONG,
+            Self::Snapshot {
+                width,
+                height,
+                pixels,
+            } => {
+                buf.extend_from_slice(&width.to_le_bytes());
+                buf.extend_from_slice(&height.to_le_bytes());
+                buf.extend_from_slice(&(pixels.len() as u32).to_le_bytes());
+                buf.extend_from_slice(pixels);
+                TAG_DAEMON_SNAPSHOT
+            }
         };
         write_raw_frame(writer, tag, &buf)
     }
@@ -263,6 +284,17 @@ impl DaemonMessage {
             }),
             TAG_DAEMON_FN => Ok(Self::FnState(cur.read_u8()? != 0)),
             TAG_DAEMON_PONG => Ok(Self::Pong),
+            TAG_DAEMON_SNAPSHOT => {
+                let width = cur.read_u32()?;
+                let height = cur.read_u32()?;
+                let pix_len = cur.read_u32()? as usize;
+                let pixels = cur.read_bytes(pix_len)?.to_vec();
+                Ok(Self::Snapshot {
+                    width,
+                    height,
+                    pixels,
+                })
+            }
             other => Err(IpcError::Protocol(format!("unknown daemon tag {other}"))),
         }
     }

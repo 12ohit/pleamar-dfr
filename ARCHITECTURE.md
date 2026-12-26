@@ -85,7 +85,7 @@ pleamar-dfr/
    Use a `memfd` / shared ring buffer over the Unix socket between `pleamar-dfr` and `pleamar-dfrd` so frame transfer doesn't serialize large payloads over stream sockets.
 4. **OLED Burn-in & Battery:**
    - Configurable idle dim timeout (`dim_after` + smooth fade) and full OLED blank timeout (`blank_after` via `bl_power` + `brightness = 0`).
-   - Configurable periodic **OLED Pixel Shift** at the HAL/scanout layer (orbital `±1..2 px` offset with OLED-black border fill and inverse touch compensation, protecting both user `.plm` scenes and the TTY/greeter fallback strip; cf. `tiny-dfr`'s `EnablePixelShift` and `react-drm-for-touchbar`).
+   - Configurable periodic **OLED Pixel Shift** at the HAL/scanout layer (default `±2×1 px`, configurable up to `±8×4 px` on a `5..=3600s` orbital schedule, with OLED-black border fill and inverse touch compensation, protecting both user `.plm` scenes via live safe-area facts `safe_width`/`safe_height`/`safe_inset_x`/`safe_inset_y`/`pixel_shift_enabled` and the TTY/greeter fallback strip; cf. `tiny-dfr`'s `EnablePixelShift` and `react-drm-for-touchbar`).
    - Wake immediately on Touch Bar touch or main keyboard/trackpad activity (configurable), plus optional adaptive primary-display brightness tracking.
    - Clean teardown/re-initialization on `systemd-logind` `PrepareForSleep` D-Bus signals.
 5. **Pleamar Upstream Coupling Check (`M0.2` — Resolved):**

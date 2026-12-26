@@ -1,5 +1,6 @@
 //! Periodic OLED pixel shifting for Touch Bar burn-in mitigation.
 
+use crate::config::{SafeArea, compute_safe_area, compute_safe_insets};
 use crate::{HalError, Result};
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,27 @@ pub struct PixelShiftConfig {
     pub max_shift_y: u16,
     /// Duration between adjacent 1-pixel shifts.
     pub step_interval: Duration,
+}
+
+impl PixelShiftConfig {
+    /// Returns `(inset_x, inset_y)` in logical pixels that remain unclipped across
+    /// the full orbital pixel-shift sweep (`(0, 0)` when disabled).
+    #[must_use]
+    pub const fn safe_insets(&self) -> (u16, u16) {
+        compute_safe_insets(self.enabled, self.max_shift_x, self.max_shift_y)
+    }
+
+    /// Computes the unclipped logical [`SafeArea`] for a panel of `logical_width` × `logical_height`.
+    #[must_use]
+    pub const fn safe_area(&self, logical_width: u32, logical_height: u32) -> SafeArea {
+        compute_safe_area(
+            self.enabled,
+            self.max_shift_x,
+            self.max_shift_y,
+            logical_width,
+            logical_height,
+        )
+    }
 }
 
 impl Default for PixelShiftConfig {

@@ -6,11 +6,15 @@
 
 mod skill;
 
+use pleamar_dfr_hal::png::write_rgba_png;
 use pleamar_dfr_hal::{
-    DEFAULT_SYSTEM_CONFIG_PATH, DisplayBackend, KeyEmitter, TouchInputBackend, UserConfig,
-    atomic_write_file, load_layered_config, resolve_user_config_path, update_config_file_key,
+    DEFAULT_SYSTEM_CONFIG_PATH, DisplayBackend, KeyEmitter, PixelShiftSettings, TouchInputBackend,
+    UserConfig, atomic_write_file, load_layered_config, resolve_user_config_path,
+    update_config_file_key,
 };
-use pleamar_dfr_ipc::{IpcClient, IpcDisplay, IpcKeys, IpcTouch, resolve_socket_path};
+use pleamar_dfr_ipc::{
+    IpcClient, IpcDisplay, IpcKeys, IpcTouch, request_snapshot, resolve_socket_path,
+};
 use pleamar_dfr_render::{RenderConfig, RenderShutdown, print_grammar, run_scene, validate_scene};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -39,6 +43,7 @@ fn print_help() {
          \t--check-config [PATH] Validate config.toml and exit\n\
          \tconfig get KEY       Print effective value for section.key and exit\n\
          \tconfig set KEY VAL   Set section.key in user config.toml atomically and exit\n\
+         \tsnapshot PATH        Save a live Touch Bar PNG snapshot from pleamar-dfrd and exit\n\
          \t-h, --help           Show this help\n\
          \t-V, --version        Show version\n\n\
          FILES:\n\
@@ -97,6 +102,7 @@ fn main() {
     let mut seconds: Option<f64> = None;
     let mut reduced_motion = false;
     let mut no_permissions = false;
+    let mut snapshot_out: Option<PathBuf> = None;
 
     let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
@@ -189,6 +195,13 @@ fn main() {
                     }
                 }
             }
+            "snapshot" => {
+                let path = PathBuf::from(args.next().unwrap_or_else(|| {
+                    eprintln!("usage: pleamar-dfr snapshot <PATH>");
+                    std::process::exit(2);
+                }));
+                snapshot_out = Some(path);
+            }
             "--install-skill" => std::process::exit(skill::install(true)),
             "--grammar" => print_grammar(),
             "--docs" => {
@@ -212,6 +225,11 @@ fn main() {
                 std::process::exit(2);
             }
         }
+    }
+
+    if let Some(out_path) = snapshot_out {
+        let socket_path = resolve_socket_path(socket_override.as_deref());
+        std::process::exit(cmd_snapshot(&socket_path, &out_path));
     }
 
     let scene_path = resolve_scene_path(scene_override.as_deref()).unwrap_or_else(|| {
@@ -293,7 +311,14 @@ fn main() {
             }
         });
 
-    spawn_config_watcher(user_cfg_path, client.clone(), initial_cfg, shutdown.clone());
+    let pending_pixel_shift: Arc<Mutex<Option<PixelShiftSettings>>> = Arc::new(Mutex::new(None));
+    spawn_config_watcher(
+        user_cfg_path,
+        client.clone(),
+        initial_cfg.clone(),
+        pending_pixel_shift.clone(),
+        shutdown.clone(),
+    );
 
     let mut cfg = RenderConfig::new(scene_path);
     cfg.fps = fps;
@@ -301,6 +326,10 @@ fn main() {
     cfg.reduced_motion = reduced_motion;
     cfg.no_permissions = no_permissions;
     cfg.touchbar_variant = Some(client.touchbar_variant());
+    cfg.pixel_shift = initial_cfg.pixel_shift;
+    cfg.pixel_shift_source = Some(Arc::new(move || {
+        pending_pixel_shift.lock().ok().and_then(|mut g| g.take())
+    }));
     let fn_client = client;
     cfg.fn_state_source = Some(Arc::new(move || fn_client.take_fn_changed()));
 
@@ -338,6 +367,7 @@ fn spawn_config_watcher(
     user_path: Option<PathBuf>,
     client: Arc<IpcClient>,
     mut last_good: UserConfig,
+    pending_pixel_shift: Arc<Mutex<Option<PixelShiftSettings>>>,
     shutdown: RenderShutdown,
 ) {
     let sys_path = PathBuf::from(DEFAULT_SYSTEM_CONFIG_PATH);
@@ -369,6 +399,11 @@ fn spawn_config_watcher(
                             if let Err(err) = client.apply_config(&loaded.config) {
                                 eprintln!("pleamar-dfr: failed to reload config: {err}");
                             } else {
+                                if loaded.config.pixel_shift != last_good.pixel_shift
+                                    && let Ok(mut pending) = pending_pixel_shift.lock()
+                                {
+                                    *pending = Some(loaded.config.pixel_shift.clone());
+                                }
                                 last_good = loaded.config;
                             }
                         }
@@ -381,6 +416,33 @@ fn spawn_config_watcher(
                 }
             }
         });
+}
+
+fn cmd_snapshot(socket_path: &Path, out_path: &Path) -> i32 {
+    match request_snapshot(socket_path) {
+        Ok((width, height, pixels)) => match write_rgba_png(out_path, &pixels, width, height) {
+            Ok(()) => {
+                println!(
+                    "saved {}x{} Touch Bar snapshot to {}",
+                    width,
+                    height,
+                    out_path.display()
+                );
+                0
+            }
+            Err(err) => {
+                eprintln!("pleamar-dfr: failed to write {}: {err}", out_path.display());
+                1
+            }
+        },
+        Err(err) => {
+            eprintln!(
+                "pleamar-dfr: failed to capture snapshot from {}: {err}",
+                socket_path.display()
+            );
+            1
+        }
+    }
 }
 
 fn cmd_init_config() -> i32 {

@@ -41,6 +41,8 @@ pub struct FallbackStrip {
     width: u32,
     height: u32,
     show_esc: bool,
+    inset_x: u16,
+    inset_y: u16,
     active_slot: Option<u32>,
     pressed_idx: Option<usize>,
 }
@@ -56,10 +58,25 @@ impl FallbackStrip {
     /// Creates a new [`FallbackStrip`] with explicit `show_esc` visibility.
     #[must_use]
     pub fn with_esc(width: u32, height: u32, show_esc: bool) -> Self {
+        Self::with_esc_and_insets(width, height, show_esc, 0, 0)
+    }
+
+    /// Creates a new [`FallbackStrip`] with explicit `show_esc` visibility and
+    /// unclipped pixel-shift safe insets `(inset_x, inset_y)`.
+    #[must_use]
+    pub fn with_esc_and_insets(
+        width: u32,
+        height: u32,
+        show_esc: bool,
+        inset_x: u16,
+        inset_y: u16,
+    ) -> Self {
         Self {
             width,
             height,
             show_esc,
+            inset_x,
+            inset_y,
             active_slot: None,
             pressed_idx: None,
         }
@@ -69,6 +86,29 @@ impl FallbackStrip {
     #[must_use]
     pub fn show_esc(&self) -> bool {
         self.show_esc
+    }
+
+    /// Returns the active safe-area insets `(inset_x, inset_y)` in logical pixels.
+    #[must_use]
+    pub fn safe_insets(&self) -> (u16, u16) {
+        (self.inset_x, self.inset_y)
+    }
+
+    /// Updates the pixel-shift safe insets `(inset_x, inset_y)`; returns `true` if changed.
+    pub fn set_safe_insets(&mut self, inset_x: u16, inset_y: u16) -> bool {
+        if self.inset_x == inset_x && self.inset_y == inset_y {
+            return false;
+        }
+        self.inset_x = inset_x;
+        self.inset_y = inset_y;
+        true
+    }
+
+    const fn safe_dimensions(&self) -> (u32, u32) {
+        (
+            self.width.saturating_sub(2 * self.inset_x as u32),
+            self.height.saturating_sub(2 * self.inset_y as u32),
+        )
     }
 
     const fn ref_width(&self) -> f32 {
@@ -145,9 +185,15 @@ impl FallbackStrip {
             *p = BG_COLOR;
         }
 
-        let sx = self.width as f32 / self.ref_width();
-        let sy = self.height as f32 / REF_HEIGHT;
+        let (safe_w, safe_h) = self.safe_dimensions();
+        if safe_w == 0 || safe_h == 0 {
+            return buf;
+        }
+
+        let sx = safe_w as f32 / self.ref_width();
+        let sy = safe_h as f32 / REF_HEIGHT;
         let s = sx.min(sy);
+        let cy = self.inset_y as f32 + KEY_CY * sy;
         let glyph_scale = ((2.0 * s).round() as u32).max(1);
 
         for (idx, btn) in self.buttons().into_iter().enumerate() {
@@ -159,8 +205,8 @@ impl FallbackStrip {
                 &mut buf,
                 self.width,
                 self.height,
-                btn.cx * sx,
-                KEY_CY * sy,
+                btn.cx,
+                cy,
                 w * sx,
                 h * sy,
                 KEY_RADIUS * s,
@@ -172,8 +218,8 @@ impl FallbackStrip {
                 self.width,
                 self.height,
                 btn.label,
-                btn.cx * sx,
-                KEY_CY * sy,
+                btn.cx,
+                cy,
                 glyph_scale,
             );
         }
@@ -186,13 +232,17 @@ impl FallbackStrip {
             "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
         ];
 
-        let sx = self.width as f32 / self.ref_width();
+        let (safe_w, _) = self.safe_dimensions();
+        let sx = safe_w as f32 / self.ref_width();
+        let half_zone = ZONE_HALF_W * sx;
+        let origin_x = self.inset_x as f32;
         let mut out = Vec::with_capacity(if self.show_esc { 13 } else { 12 });
         if self.show_esc {
+            let cx = origin_x + ESC_CX * sx;
             out.push(FallbackButton {
-                cx: ESC_CX,
-                x0: (ESC_CX - ZONE_HALF_W) * sx,
-                x1: (ESC_CX + ZONE_HALF_W) * sx,
+                cx,
+                x0: cx - half_zone,
+                x1: cx + half_zone,
                 label: "esc",
                 key: KeyCode::Esc,
             });
@@ -203,11 +253,11 @@ impl FallbackStrip {
             FIRST_KEY_CX_NO_ESC
         };
         for (k, &label) in F_LABELS.iter().enumerate() {
-            let cx = first_cx + k as f32 * KEY_PITCH;
+            let cx = origin_x + (first_cx + k as f32 * KEY_PITCH) * sx;
             out.push(FallbackButton {
                 cx,
-                x0: (cx - ZONE_HALF_W) * sx,
-                x1: (cx + ZONE_HALF_W) * sx,
+                x0: cx - half_zone,
+                x1: cx + half_zone,
                 label,
                 key: KeyCode::Function((k + 1) as u8),
             });

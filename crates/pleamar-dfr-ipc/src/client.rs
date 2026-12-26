@@ -97,7 +97,11 @@ impl IpcClient {
                                 *pending = Some(held);
                             }
                         }
-                        Ok(DaemonMessage::Hello { .. } | DaemonMessage::Pong) => {}
+                        Ok(
+                            DaemonMessage::Hello { .. }
+                            | DaemonMessage::Pong
+                            | DaemonMessage::Snapshot { .. },
+                        ) => {}
                         Err(_) => {
                             rx_state.disconnected.store(true, Ordering::Release);
                             break;
@@ -170,6 +174,42 @@ impl IpcClient {
             return Err(err);
         }
         Ok(())
+    }
+}
+
+/// Requests a one-shot logical `RGBA8888` Touch Bar frame snapshot from `pleamar-dfrd`.
+pub fn request_snapshot(socket_path: &Path) -> Result<(u32, u32, Vec<u8>)> {
+    let mut stream = UnixStream::connect(socket_path)?;
+    let hello = DaemonMessage::read_from(&mut stream)?;
+    let version = match hello {
+        DaemonMessage::Hello { version, .. } => version,
+        other => {
+            return Err(IpcError::Protocol(format!(
+                "expected Hello handshake, got {other:?}"
+            )));
+        }
+    };
+    if version != PROTOCOL_VERSION {
+        return Err(IpcError::Protocol(format!(
+            "protocol version mismatch: daemon={version}, client={PROTOCOL_VERSION}"
+        )));
+    }
+
+    ClientMessage::RequestSnapshot.write_to(&mut stream)?;
+    loop {
+        match DaemonMessage::read_from(&mut stream)? {
+            DaemonMessage::Snapshot {
+                width,
+                height,
+                pixels,
+            } => return Ok((width, height, pixels)),
+            DaemonMessage::FnState(_) | DaemonMessage::PowerState { .. } | DaemonMessage::Pong => {}
+            other => {
+                return Err(IpcError::Protocol(format!(
+                    "expected Snapshot response, got {other:?}"
+                )));
+            }
+        }
     }
 }
 

@@ -5,7 +5,7 @@
 pub mod client;
 pub mod protocol;
 
-pub use client::{IpcBacklight, IpcClient, IpcDisplay, IpcKeys, IpcTouch};
+pub use client::{IpcBacklight, IpcClient, IpcDisplay, IpcKeys, IpcTouch, request_snapshot};
 pub use protocol::{
     ClientMessage, DaemonMessage, FrameAccumulator, MAX_PAYLOAD_BYTES, PROTOCOL_VERSION,
 };

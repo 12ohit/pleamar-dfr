@@ -11,7 +11,7 @@ pub mod traits;
 
 pub use config::{
     ConfigError, DEFAULT_SYSTEM_CONFIG_PATH, LoadedConfig, OledSettings, PixelShiftSettings,
-    UserConfig, atomic_write_file, load_layered_config, resolve_user_config_path,
+    SafeArea, UserConfig, atomic_write_file, load_layered_config, resolve_user_config_path,
     update_config_file_key,
 };
 

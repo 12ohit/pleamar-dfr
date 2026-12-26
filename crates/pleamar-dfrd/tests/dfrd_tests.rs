@@ -1,8 +1,9 @@
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyAction, KeyCode,
     KeyEmitter, LoggedKeyEvent, OledSettings, Orientation, PixelFormat, PixelShiftConfig,
-    PixelShiftSettings, SimulatorBackend, SimulatorConfig, TouchEvent, TouchInputBackend,
-    TouchPhase, TouchbarVariant, UserConfig, render_default_test_strip, transform_frame_to_vec,
+    PixelShiftManager, PixelShiftSettings, SimulatorBackend, SimulatorConfig, TouchEvent,
+    TouchInputBackend, TouchPhase, TouchbarVariant, UserConfig, apply_pixel_shift,
+    render_default_test_strip, transform_frame_to_vec,
 };
 use pleamar_dfr_hw::{HardwareState, OledPowerConfig, RecoveryConfig, T2RecoveryConfig};
 use pleamar_dfr_ipc::{IpcClient, IpcDisplay, IpcTouch};
@@ -1083,6 +1084,219 @@ fn second_client_preempts_without_disconnecting_standby_and_restores_on_exit() {
     }
     assert!(!engine.has_client());
     assert!((sim.lock().unwrap().brightness().unwrap() - 1.0).abs() < 0.02);
+
+    let _ = std::fs::remove_file(&sock);
+}
+
+#[test]
+fn snapshot_request_captures_live_frame_without_disrupting_active_client() {
+    let sock = std::env::temp_dir().join(format!(
+        "pleamar-dfrd-snap-test-{}.sock",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&sock);
+    let geom = DisplayGeometry::macbook_intel_2170x60();
+    let sim = Arc::new(Mutex::new(
+        SimulatorBackend::new(SimulatorConfig {
+            geometry: geom,
+            ..SimulatorConfig::default()
+        })
+        .unwrap(),
+    ));
+    let mut engine = DaemonEngine::new(
+        DaemonConfig {
+            socket_path: sock.clone(),
+            pixel_shift: PixelShiftConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            poll_interval: Duration::from_millis(2),
+            touchbar_variant: Some(TouchbarVariant::T2NoEsc),
+            ..Default::default()
+        },
+        Box::new(SharedSim(sim.clone())),
+        Box::new(SharedSim(sim.clone())),
+        None,
+        Box::new(SharedSim(sim.clone())),
+    )
+    .unwrap();
+
+    let t0 = Instant::now();
+    // 1. Snapshot while in fallback mode returns logical dimensions matching simulator.
+    let (fb_w, fb_h, fb_px) = std::thread::scope(|s| {
+        let h = s.spawn(|| pleamar_dfr_ipc::request_snapshot(&sock).unwrap());
+        for _ in 0..50 {
+            engine.step(t0 + Duration::from_millis(5));
+            if h.is_finished() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        h.join().unwrap()
+    });
+    assert_eq!((fb_w, fb_h), (2170, 60));
+    assert_eq!(fb_px, sim.lock().unwrap().logical_rgba());
+    assert!(!engine.has_client());
+
+    // 2. Connect active client and submit a distinct frame.
+    let client = std::thread::scope(|s| {
+        let h = s.spawn(|| IpcClient::connect(&sock).unwrap());
+        while !engine.has_client() {
+            engine.step(t0 + Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        h.join().unwrap()
+    });
+    let logical = render_default_test_strip(geom.logical_width, geom.logical_height, Some(2));
+    let (pw, ph, phys) = transform_frame_to_vec(
+        &logical,
+        geom.logical_width,
+        geom.logical_height,
+        PixelFormat::Rgba8888,
+        geom.pixel_format,
+        geom.native_orientation,
+    )
+    .unwrap();
+    let mut disp = IpcDisplay(client.clone());
+    std::thread::scope(|s| {
+        let h = s.spawn(|| {
+            disp.present_frame(FrameSlice {
+                width: pw,
+                height: ph,
+                format: geom.pixel_format,
+                data: &phys,
+                dirty_rect: None,
+            })
+            .unwrap();
+        });
+        while !h.is_finished() {
+            engine.step(t0 + Duration::from_millis(15));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        h.join().unwrap();
+    });
+    let frames_before_snap = sim.lock().unwrap().frame_count();
+    let expected_rgba = sim.lock().unwrap().logical_rgba().to_vec();
+
+    // 3. Snapshot returns active client frame without disconnecting or extra display presents.
+    let (snap_w, snap_h, snap_px) = std::thread::scope(|s| {
+        let h = s.spawn(|| pleamar_dfr_ipc::request_snapshot(&sock).unwrap());
+        for _ in 0..50 {
+            engine.step(t0 + Duration::from_millis(20));
+            if h.is_finished() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        h.join().unwrap()
+    });
+    assert_eq!((snap_w, snap_h), (2170, 60));
+    assert_eq!(snap_px, expected_rgba);
+    assert!(!client.is_disconnected());
+    assert!(engine.has_client());
+    assert_eq!(sim.lock().unwrap().frame_count(), frames_before_snap);
+
+    drop(disp);
+    drop(client);
+    let _ = std::fs::remove_file(&sock);
+}
+
+#[test]
+fn fallback_strip_respects_pixel_shift_safe_insets_without_cropping() {
+    let w = 2170u32;
+    let h = 60u32;
+    let ps_cfg = PixelShiftConfig {
+        enabled: true,
+        max_shift_x: 8,
+        max_shift_y: 4,
+        step_interval: Duration::from_secs(60),
+    };
+    let (inset_x, inset_y) = ps_cfg.safe_insets();
+    assert_eq!((inset_x, inset_y), (8, 4));
+
+    let strip = FallbackStrip::with_esc_and_insets(w, h, true, inset_x, inset_y);
+    let rendered = strip.render_rgba();
+    assert_eq!(rendered.len(), w as usize * h as usize * 4);
+
+    // Every non-black pixel must stay inside [inset_x .. w - inset_x, inset_y .. h - inset_y].
+    for y in 0..h {
+        for x in 0..w {
+            let idx = (y as usize * w as usize + x as usize) * 4;
+            let px = &rendered[idx..idx + 4];
+            if px != [0, 0, 0, 255] {
+                assert!(
+                    x >= u32::from(inset_x)
+                        && x < w - u32::from(inset_x)
+                        && y >= u32::from(inset_y)
+                        && y < h - u32::from(inset_y),
+                    "non-black pixel at ({x},{y}) fell outside safe area"
+                );
+            }
+        }
+    }
+
+    // Applying every orbital shift in the schedule must preserve total non-black pixel count.
+    let count_non_black = |buf: &[u8]| -> usize {
+        buf.as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| **p != [0, 0, 0, 255])
+            .count()
+    };
+    let base_non_black = count_non_black(&rendered);
+    assert!(base_non_black > 0);
+    let mgr = PixelShiftManager::new(ps_cfg, Instant::now());
+    let mut shifted = vec![0u8; rendered.len()];
+    for &(dx, dy) in mgr.schedule() {
+        apply_pixel_shift(&rendered, w, h, dx, dy, &mut shifted).unwrap();
+        assert_eq!(
+            count_non_black(&shifted),
+            base_non_black,
+            "fallback strip cropped at shift ({dx}, {dy})"
+        );
+    }
+
+    // Also verify DaemonEngine updates fallback rendering when pixel_shift config changes dynamically.
+    let sock =
+        std::env::temp_dir().join(format!("pleamar-dfrd-fb-shift-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&sock);
+    let geom = DisplayGeometry::macbook_intel_2170x60();
+    let sim = Arc::new(Mutex::new(
+        SimulatorBackend::new(SimulatorConfig {
+            geometry: geom,
+            ..SimulatorConfig::default()
+        })
+        .unwrap(),
+    ));
+    let t0 = Instant::now();
+    let mut engine = DaemonEngine::new(
+        DaemonConfig {
+            socket_path: sock.clone(),
+            pixel_shift: PixelShiftConfig {
+                enabled: true,
+                max_shift_x: 8,
+                max_shift_y: 4,
+                step_interval: Duration::from_secs(60),
+            },
+            poll_interval: Duration::from_millis(2),
+            touchbar_variant: Some(TouchbarVariant::T2NoEsc),
+            ..Default::default()
+        },
+        Box::new(SharedSim(sim.clone())),
+        Box::new(SharedSim(sim.clone())),
+        None,
+        Box::new(SharedSim(sim.clone())),
+    )
+    .unwrap();
+    let frames_initial = sim.lock().unwrap().frame_count();
+    let fb_with_shift = sim.lock().unwrap().logical_rgba().to_vec();
+
+    // Disabling pixel shift dynamically re-renders fallback strip for the full area.
+    let mut user_cfg = UserConfig::default();
+    user_cfg.pixel_shift.enabled = false;
+    engine.apply_user_config(&user_cfg, t0 + Duration::from_millis(5));
+    assert!(sim.lock().unwrap().frame_count() > frames_initial);
+    assert_ne!(sim.lock().unwrap().logical_rgba(), fb_with_shift.as_slice());
 
     let _ = std::fs::remove_file(&sock);
 }

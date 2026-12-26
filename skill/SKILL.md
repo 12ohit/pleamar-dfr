@@ -79,7 +79,7 @@ pleamar-dfr config set oled.dim_after_secs 30   # atomically update key in user 
 
 ### CLI flags & environment variables
 
-- **`pleamar-dfr` CLI:** `--scene PATH`, `--socket PATH`, `--check PATH`, `--grammar`, `--docs [TOPIC]`, `--install-skill`, `--fps N`, `--seconds SECS`, `--reduced-motion`, `--no-permissions`, `--init-config`, `--check-config [PATH]`, `config get KEY`, `config set KEY VAL`, `-h`/`--help`, `-V`/`--version`.
+- **`pleamar-dfr` CLI:** `--scene PATH`, `--socket PATH`, `--check PATH`, `--grammar`, `--docs [TOPIC]`, `--install-skill`, `--fps N`, `--seconds SECS`, `--reduced-motion`, `--no-permissions`, `--init-config`, `--check-config [PATH]`, `config get KEY`, `config set KEY VAL`, `snapshot PATH`, `-h`/`--help`, `-V`/`--version`.
 - **`pleamar-dfrd` CLI:** `--socket PATH`, `--socket-mode OCTAL`, `--simulator`, `--snapshot PATH`, `--touchbar-variant auto|t1|t2_no_esc|t2_esc|apple_silicon` (requires `--simulator`), `--orientation 0|90|180|270`, `--touch-orientation 0|90|180|270`, `--debug-touch`, `-h`/`--help`, `-V`/`--version`.
 - **Environment variables:**
   - `PLEAMAR_DFR_SCENE`: overrides default `.plm` scene path (below `--scene`).
@@ -94,10 +94,11 @@ pleamar-dfr config set oled.dim_after_secs 30   # atomically update key in user 
 
 Author scenes **horizontally**. `pleamar-dfr-render` renders offscreen with `wgpu`, automatically rotates frames (`270°` on portrait hardware panels), and un-rotates touch coordinates:
 
-| Hardware | Logical `surface` size | Physical panel mode |
+| Hardware | Logical size | Physical panel mode |
 | :--- | :--- | :--- |
-| Intel MacBook Pro (T1 / T2) | `2170, 60` | `60 x 2170` (`XRGB8888`) |
-| Apple Silicon (M1 / M2 Asahi) | `2008, 64` | `64 x 2008` (`XRGB8888`) |
+| Intel MacBook Pro (T1 / T2 Butterfly, virtual Esc) | `2170 x 60` | `60 x 2170` (`XRGB8888`) |
+| Intel MacBook Pro (T2 Magic Keyboard, physical Esc) | `2008 x 60` | `60 x 2008` (`XRGB8888`) |
+| Apple Silicon (M1 / M2 Asahi, physical Esc) | `2008 x 64` | `64 x 2008` (`XRGB8888`) |
 
 ## The shape of a Touch Bar scene
 
@@ -105,7 +106,7 @@ Author scenes **horizontally**. `pleamar-dfr-render` renders offscreen with `wgp
 language 0.1
 
 scene TouchBar {
-    surface { size: 2170, 60 }
+    surface { size: full, full }
     permissions { services: "audio", "audio.*", "clock" }
 
     // Palette constants (names for expressions/colours)
@@ -115,8 +116,14 @@ scene TouchBar {
     let key_border = #3a3a3e
     let ink = #f5f5f7
 
-    // Facts & texts shared with touchbar.luau (or updated by pleamar-dfr)
+    // Facts & texts shared with touchbar.luau (or updated live by pleamar-dfr)
     fact fn_held = false
+    fact has_physical_esc = false
+    fact pixel_shift_enabled = true
+    fact safe_inset_x = 2
+    fact safe_inset_y = 1
+    fact safe_width = 2166
+    fact safe_height = 58
     fact muted = false
     text clock_label = "00:00"
     text dfr_action = ""
@@ -125,26 +132,30 @@ scene TouchBar {
     prop esc_pulse = 0 ~calm
     event fn_tap ->
 
-    // True OLED black canvas
-    box { from: 0, 0; size: 2170, 60; color: bg }
+    // Layout anchored to the live safe area
+    let cy = safe_inset_y + safe_height * 0.5
+    let esc_cx = safe_inset_x + 77
+
+    // True OLED black canvas across total panel area
+    box { from: 0, 0; size: screen.width, screen.height; color: bg }
 
     // Keycap body + label + touch hit zone
     body {
         color: mix(key_fill, key_pressed, max(esc.pressed, esc_pulse))
         border: 1, key_border
-        box { at: 89, 30; size: 154 - 4 * esc.pressed, 44 - 2 * esc.pressed; corner: 10 }
+        box { at: esc_cx, cy; size: 154 - 4 * esc.pressed, min(44, safe_height - 8) - 2 * esc.pressed; corner: 10 }
     }
-    text "esc" { at: 89, 30; anchor: center; size: 16; weight: 600; color: ink }
-    zone box esc { at: 89, 30; size: 162, 64; corner: 0; label: "Escape"; role: button }
+    text "esc" { at: esc_cx, cy; anchor: center; size: 16; weight: 600; color: ink }
+    zone box esc { at: esc_cx, cy; size: 162, screen.height + 4; corner: 0; label: "Escape"; role: button }
     on press esc { esc_pulse: 1 }
     on release esc { esc_pulse: 0 }
 
     // Reactive text interpolation and conditional colour
-    text "{clock_label}" { at: 2050, 30; anchor: center; size: 15; color: if(muted, #f59e0b, ink) }
+    text "{clock_label}" { at: safe_inset_x + safe_width - 110, cy; anchor: center; size: 15; color: if(muted, #f59e0b, ink) }
 
     // Repetition (exclusive upper bound: 0 through 11)
     repeat k in 0..12 {
-        zone box fn_key.$k { at: 255 + k * 166, 30; size: 162, 64; label: "Function key"; role: button }
+        zone box fn_key.$k { at: safe_inset_x + 253 + k * 166, cy; size: 162, screen.height + 4; label: "Function key"; role: button }
         on press fn_key.$k { emit fn_tap(k + 1) }
     }
 }
@@ -165,11 +176,12 @@ scene TouchBar {
 
 ## OLED & touch-only design rules
 
-- **True OLED black background:** Keep the canvas `#000000` (`bg`) and avoid large bright static fills or borders to prevent burn-in. (`pleamar-dfrd` also runs orbital `±2×1 px` pixel shift every 60s and idles to dim at 45s / blank at 60s.)
+- **True OLED black background:** Keep the canvas `#000000` (`bg`) spanning `screen.width × screen.height` and avoid large bright static fills or borders to prevent burn-in. (`pleamar-dfrd` also runs orbital `±2×1 px` pixel shift every 60s and idles to dim at 45s / blank at 60s.)
+- **Prefer `safe_width` and `safe_height` over `screen.width` and `screen.height` for UI layout:** Whenever possible, size and position visible elements using `safe_width`, `safe_height`, `safe_inset_x`, and `safe_inset_y` rather than `screen.width` / `screen.height`. `screen.width` / `screen.height` always reflect the total panel area, whereas `safe_width` / `safe_height` automatically shrink when pixel shift is on (preventing edge clipping) and expand to the full edge (`safe_inset_* = 0`) when pixel shift is off—and update live if `config.toml` changes. Use `screen.width` / `screen.height` only for full-bleed `#000000` backgrounds and touch hit zones.
 - **Monochrome `tiny-dfr` keycap palette:**
   - `bg = #000000`, `key_fill = #222224`, `key_active = #36363a`, `key_pressed = #4c4c52`, `key_border = #3a3a3e`, `ink = #f5f5f7`, `muted = #a1a1a6`
 - **No hover on touchscreens:** Never gate essential UI or visual affordances on `.hovered`. Use `.pressed` and `~calm` springs for tactile tap feedback.
-- **Generous touch hit zones:** Visual keycaps are typically `44 px` tall (`y = 30`), while `zone box` hit targets should span the full strip height (`size: w, 64`) so edge taps never miss.
+- **Generous touch hit zones:** Visual keycaps are typically `44 px` tall (or sized dynamically to `safe_height`), while `zone box` hit targets should span the full strip height (`size: w, screen.height + 4`) so edge taps never miss.
 - **Label every zone:** Give every interactive `zone` a clear `label:` and `role:` (e.g. `role: button`).
 
 ## Luau logic (`touchbar.luau`)
@@ -194,16 +206,23 @@ Command examples: `audio.volume`, `audio.step`, `audio.mute`, `media.play_pause`
 
 ## `pleamar-dfr` bridges (`.plm` ↔ Luau ↔ `/dev/uinput`)
 
-### 1. Hardware `Fn` key & Touch Bar Variant (`fact fn_held`, `fact touchbar_variant`, `fact has_physical_esc`)
+### 1. Hardware `Fn` key, Touch Bar Variant & Pixel-Shift Safe Area (`fact fn_held`, `fact touchbar_variant`, `fact has_physical_esc`, `fact safe_*`)
 Declare `fact fn_held = false` in `.plm`. `pleamar-dfrd` forwards physical `KEY_FN` press/release events over IPC and `pleamar-dfr` updates `fn_held` live:
 
 ```plm
 fact fn_held = false
-group { size: 2170, 60; show: not fn_held /* Control Strip */ }
-group { size: 2170, 60; show: fn_held     /* F1–F12 row */ }
+group { size: safe_width, safe_height; show: not fn_held /* Control Strip */ }
+group { size: safe_width, safe_height; show: fn_held     /* F1–F12 row */ }
 ```
 
-Declare `fact touchbar_variant: t1 | t2_no_esc | t2_esc | apple_silicon = t2_no_esc` and/or `fact has_physical_esc = false` in `.plm` to adapt layouts to the detected MacBook Touch Bar hardware (and preview any variant with `pleamar-dfrd --simulator --touchbar-variant <name>`). Use `surface { size: full, full }` with `screen.width` / `screen.height` so the scene fits `2170x60`, `2008x60`, and `2008x64` panels automatically.
+Declare `fact touchbar_variant: t1 | t2_no_esc | t2_esc | apple_silicon = t2_no_esc` and/or `fact has_physical_esc = false` in `.plm` to adapt layouts to the detected MacBook Touch Bar hardware (and preview any variant with `pleamar-dfrd --simulator --touchbar-variant <name>`). Use `surface { size: full, full }` so the scene fits `2170x60`, `2008x60`, and `2008x64` panels automatically.
+
+To adapt dynamically to OLED pixel shift (including live `config.toml` reloads), declare any of:
+- `fact pixel_shift_enabled = true` (`true` when active, `false` when disabled)
+- `fact safe_inset_x = 2` / `fact safe_inset_y = 1` (`0` when pixel shift is off; `max_shift_*_px` when on)
+- `fact safe_width = 2166` / `fact safe_height = 58` (`screen.width - 2 * safe_inset_x`, `screen.height - 2 * safe_inset_y`)
+
+**Always prefer `safe_width` and `safe_height` (with `safe_inset_x` / `safe_inset_y`) over `screen.width` and `screen.height` for visible UI** whenever possible so one scene works seamlessly with pixel shift both on and off, while still keeping full-bleed `#000000` backgrounds (`0, 0` to `screen.width, screen.height`) across the total area.
 
 ### 2. Virtual keyboard emission (`text dfr_action` / `fact dfr_key_*`)
 `pleamar-dfr-render` watches changes prefixed with `dfr_` and injects keys via `pleamar-dfrd`'s `/dev/uinput` device:
@@ -236,6 +255,9 @@ pleamar-dfrd --simulator --socket /tmp/dfrd.sock --snapshot /tmp/touchbar.png
 
 # Terminal 2: run the scene briefly against the simulator socket
 pleamar-dfr --socket /tmp/dfrd.sock --scene ~/.config/pleamar-dfr/touchbar.plm --seconds 2
+
+# Capture a live PNG snapshot from a running pleamar-dfrd without disrupting its active client:
+pleamar-dfr snapshot /tmp/touchbar-live.png
 ```
 
 Inspect `/tmp/touchbar.png` after rendering to verify text alignment, clipping, and spacing.
