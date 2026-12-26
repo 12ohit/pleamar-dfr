@@ -93,8 +93,16 @@ impl TouchEvent {
         geometry: DisplayGeometry,
         timestamp_ms: u64,
     ) -> Self {
-        let nx = norm_x.clamp(0.0, 1.0);
-        let ny = norm_y.clamp(0.0, 1.0);
+        let nx = if norm_x.is_finite() {
+            norm_x.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let ny = if norm_y.is_finite() {
+            norm_y.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         Self {
             slot,
             phase,

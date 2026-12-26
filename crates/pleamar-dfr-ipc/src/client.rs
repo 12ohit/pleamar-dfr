@@ -12,6 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 struct IpcSharedState {
     touches: Mutex<VecDeque<TouchEvent>>,
@@ -42,7 +43,9 @@ impl IpcClient {
     /// Connects to `pleamar-dfrd` at `socket_path` and completes the `Hello` handshake.
     pub fn connect(socket_path: &Path) -> Result<Arc<Self>> {
         let mut stream = UnixStream::connect(socket_path)?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         let hello = DaemonMessage::read_from(&mut stream)?;
+        stream.set_read_timeout(None)?;
         let (version, geometry, brightness, blanked, variant) = match hello {
             DaemonMessage::Hello {
                 version,
@@ -87,8 +90,10 @@ impl IpcClient {
                             brightness,
                             blanked,
                         }) => {
-                            if let Ok(mut p) = rx_state.power.lock() {
-                                *p = (brightness, blanked);
+                            if brightness.is_finite()
+                                && let Ok(mut p) = rx_state.power.lock()
+                            {
+                                *p = (brightness.clamp(0.0, 1.0), blanked);
                             }
                         }
                         Ok(DaemonMessage::FnState(held)) => {
@@ -180,6 +185,8 @@ impl IpcClient {
 /// Requests a one-shot logical `RGBA8888` Touch Bar frame snapshot from `pleamar-dfrd`.
 pub fn request_snapshot(socket_path: &Path) -> Result<(u32, u32, Vec<u8>)> {
     let mut stream = UnixStream::connect(socket_path)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let hello = DaemonMessage::read_from(&mut stream)?;
     let version = match hello {
         DaemonMessage::Hello { version, .. } => version,

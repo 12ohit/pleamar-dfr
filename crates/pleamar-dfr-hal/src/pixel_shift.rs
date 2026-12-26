@@ -115,9 +115,11 @@ impl PixelShiftManager {
     #[must_use]
     pub fn compensate_touch(&self, x: f32, y: f32, width: u32, height: u32) -> (f32, f32) {
         let (dx, dy) = self.current_offset();
+        let safe_x = if x.is_finite() { x } else { 0.0 };
+        let safe_y = if y.is_finite() { y } else { 0.0 };
         (
-            (x - dx as f32).clamp(0.0, width as f32),
-            (y - dy as f32).clamp(0.0, height as f32),
+            (safe_x - dx as f32).clamp(0.0, width as f32),
+            (safe_y - dy as f32).clamp(0.0, height as f32),
         )
     }
 }
@@ -172,7 +174,9 @@ fn build_shift_schedule(max_x: i32, max_y: i32) -> Vec<(i32, i32)> {
         // Return smoothly to (0, 0).
         while y < 0 {
             y += 1;
-            push_step(x, y);
+            if (x, y) != (0, 0) {
+                push_step(x, y);
+            }
         }
     } else {
         while x > -max_x {

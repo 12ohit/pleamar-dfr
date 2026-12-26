@@ -97,11 +97,16 @@ fn main() {
                     eprintln!("--socket-mode requires an octal mode");
                     std::process::exit(2);
                 });
-                cfg.socket_mode = u32::from_str_radix(val.trim_start_matches("0o"), 8)
-                    .unwrap_or_else(|_| {
+                let mode =
+                    u32::from_str_radix(val.trim_start_matches("0o"), 8).unwrap_or_else(|_| {
                         eprintln!("invalid octal socket mode: {val}");
                         std::process::exit(2);
                     });
+                if mode > 0o777 {
+                    eprintln!("invalid socket mode '{val}' (expected 0000..=0777)");
+                    std::process::exit(2);
+                }
+                cfg.socket_mode = mode;
             }
             "--simulator" => simulator_mode = true,
             "--snapshot" => {

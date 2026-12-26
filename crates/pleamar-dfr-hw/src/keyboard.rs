@@ -140,8 +140,9 @@ pub fn detect_touchbar_variant_in_with_source(
 #[must_use]
 pub fn detect_usb_touchbar_id_in(usb_devices_root: &Path) -> Option<(u16, u16)> {
     let entries = std::fs::read_dir(usb_devices_root).ok()?;
-    for entry in entries.flatten() {
-        let dir = entry.path();
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    dirs.sort();
+    for dir in dirs {
         let Ok(vendor_s) = std::fs::read_to_string(dir.join("idVendor")) else {
             continue;
         };
@@ -203,12 +204,14 @@ pub fn resolve_touchbar_variant_with_source(
         usb_id.or_else(|| detect_usb_touchbar_id_in(Path::new(DEFAULT_USB_DEVICES_ROOT)));
     if let Some((0x05ac, product)) = effective_usb {
         let variant = match product {
-            0x8600 => TouchbarVariant::T1,
-            0x8302 if geometry.logical_width < 2170 => TouchbarVariant::T2Esc,
-            0x8302 => TouchbarVariant::T2NoEsc,
-            _ => unreachable!(),
+            0x8600 => Some(TouchbarVariant::T1),
+            0x8302 if geometry.logical_width < 2170 => Some(TouchbarVariant::T2Esc),
+            0x8302 => Some(TouchbarVariant::T2NoEsc),
+            _ => None,
         };
-        return (variant, VariantSource::DrmAndUsb);
+        if let Some(variant) = variant {
+            return (variant, VariantSource::DrmAndUsb);
+        }
     }
     let variant = if geometry.logical_width < 2170 {
         if geometry.logical_height >= 64 {
@@ -367,7 +370,9 @@ impl KeyboardStateTracker {
             if ev.type_ != EV_KEY {
                 continue;
             }
-            if ev.value > 0 {
+            // Ignore pointer/gamepad BTN_* codes (`0x100..0x160`) on combo keyboard+trackpad devices.
+            let is_pointer_btn = (0x100..0x160).contains(&ev.code);
+            if ev.value > 0 && !is_pointer_btn {
                 out.any_key_activity = true;
             }
             if ev.code == KEY_FN && (ev.value == 0 || ev.value == 1) {
@@ -388,7 +393,8 @@ impl KeyboardStateTracker {
         for ev in events {
             let active = match ev.type_ {
                 EV_REL => ev.value != 0,
-                EV_KEY => ev.value > 0,
+                // Only treat pointer/touchpad BTN_* codes (`0x110..0x160`) as pointer activity.
+                EV_KEY => ev.value > 0 && (0x110..0x160).contains(&ev.code),
                 EV_ABS => matches!(
                     ev.code,
                     ABS_X | ABS_Y | ABS_MT_POSITION_X | ABS_MT_POSITION_Y | ABS_MT_TRACKING_ID
@@ -409,6 +415,7 @@ struct WatchedInput {
     name: String,
     is_keyboard: bool,
     is_pointer: bool,
+    tracker: KeyboardStateTracker,
     fd: OwnedFd,
 }
 
@@ -420,7 +427,7 @@ pub struct KeyboardMonitor {
     input_dir: PathBuf,
     watch_pointer: bool,
     fds: Vec<WatchedInput>,
-    tracker: KeyboardStateTracker,
+    fn_held: bool,
     needs_rescan: bool,
 }
 
@@ -452,7 +459,7 @@ impl KeyboardMonitor {
             input_dir: input_dir.to_path_buf(),
             watch_pointer,
             fds: Vec::new(),
-            tracker: KeyboardStateTracker::default(),
+            fn_held: false,
             needs_rescan: false,
         };
         let _ = monitor.rescan();
@@ -537,6 +544,7 @@ impl KeyboardMonitor {
                     name,
                     is_keyboard,
                     is_pointer,
+                    tracker: KeyboardStateTracker::default(),
                     fd,
                 });
             }
@@ -548,7 +556,7 @@ impl KeyboardMonitor {
     /// Returns whether `KEY_FN` is currently held.
     #[must_use]
     pub fn is_fn_held(&self) -> bool {
-        self.tracker.is_fn_held()
+        self.fn_held
     }
 
     /// Polls all watched keyboards and pointers for `KEY_FN` changes and activity.
@@ -558,8 +566,7 @@ impl KeyboardMonitor {
         let mut combined = KeyboardActivity::default();
         let mut disconnected_any = false;
 
-        let tracker = &mut self.tracker;
-        self.fds.retain(|dev| {
+        self.fds.retain_mut(|dev| {
             let mut file = std::mem::ManuallyDrop::new(unsafe {
                 <File as FromRawFd>::from_raw_fd(dev.fd.as_raw_fd())
             });
@@ -581,11 +588,8 @@ impl KeyboardMonitor {
                             parsed.push(ev);
                         }
                         if dev.is_keyboard {
-                            let act = tracker.process_events(&parsed);
+                            let act = dev.tracker.process_events(&parsed);
                             combined.any_key_activity |= act.any_key_activity;
-                            if act.fn_state_changed.is_some() {
-                                combined.fn_state_changed = act.fn_state_changed;
-                            }
                         }
                         if dev.is_pointer {
                             let act = KeyboardStateTracker::process_pointer_events(&parsed);
@@ -602,12 +606,16 @@ impl KeyboardMonitor {
             }
         });
 
+        let next_fn = self
+            .fds
+            .iter()
+            .any(|d| d.is_keyboard && d.tracker.is_fn_held());
+        if next_fn != self.fn_held {
+            self.fn_held = next_fn;
+            combined.fn_state_changed = Some(next_fn);
+        }
         if disconnected_any {
             self.needs_rescan = true;
-            if !self.has_keyboard() && self.tracker.fn_held {
-                self.tracker.fn_held = false;
-                combined.fn_state_changed = Some(false);
-            }
         }
         combined
     }

@@ -3,8 +3,10 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// System-wide configuration path read by both `pleamar-dfrd` (TTY/fallback) and `pleamar-dfr`.
 pub const DEFAULT_SYSTEM_CONFIG_PATH: &str = "/etc/pleamar-dfr/config.toml";
@@ -603,14 +605,17 @@ pub fn update_config_file_key(
     let final_val = sanitized.get_key(dotted_key)?;
 
     let (target_sec, target_key) = split_dotted_key(dotted_key)?;
-    let updated_text = upsert_toml_line(&existing, target_sec, target_key, &normalized_val);
+    let _ = normalized_val;
+    let updated_text = upsert_toml_line(&existing, target_sec, target_key, &final_val);
     // Verify the rewritten text still parses cleanly before replacing the file.
     let _ = UserConfig::from_toml_str(&updated_text)?;
     atomic_write_file(path, &updated_text)?;
     Ok((final_val, warnings))
 }
 
-/// Atomically writes `content` to `path` via a sibling temporary file + rename.
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Atomically writes `content` to `path` via an exclusively created sibling temporary file + rename.
 pub fn atomic_write_file(path: &Path, content: &str) -> Result<(), ConfigError> {
     let parent = path
         .parent()
@@ -626,9 +631,37 @@ pub fn atomic_write_file(path: &Path, content: &str) -> Result<(), ConfigError> 
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("config.toml");
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
-    fs::write(&tmp_path, content)
-        .map_err(|e| ConfigError::new(format!("failed to write {}: {e}", tmp_path.display())))?;
+    let pid = std::process::id();
+    let (tmp_path, mut file) = loop {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{file_name}.tmp.{pid}.{seq}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => break (candidate, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(ConfigError::new(format!(
+                    "failed to create {}: {e}",
+                    candidate.display()
+                )));
+            }
+        }
+    };
+    if let Err(err) = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.flush())
+    {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ConfigError::new(format!(
+            "failed to write {}: {err}",
+            tmp_path.display()
+        )));
+    }
+    drop(file);
     if let Err(err) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(ConfigError::new(format!(

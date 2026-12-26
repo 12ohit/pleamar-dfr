@@ -235,9 +235,9 @@ impl MtStateMachine {
 
     /// Feeds one `input_event` and appends any completed [`TouchEvent`]s at `SYN_REPORT`.
     pub fn push_event(&mut self, ev: &RawInputEvent, out: &mut Vec<TouchEvent>) {
-        let ts_ms = (ev.time.tv_sec as u64)
+        let ts_ms = (ev.time.tv_sec.max(0) as u64)
             .saturating_mul(1000)
-            .saturating_add((ev.time.tv_usec as u64) / 1000);
+            .saturating_add((ev.time.tv_usec.max(0) as u64) / 1000);
 
         match ev.type_ {
             EV_ABS => self.handle_abs(ev.code, ev.value),

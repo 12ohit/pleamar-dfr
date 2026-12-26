@@ -320,6 +320,14 @@ pub fn transform_frame_to_vec(
     Ok((dw, dh, dst))
 }
 
+fn clamp_unit(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// Maps normalized physical touch coordinates `(nx, ny)` in `0.0..=1.0` back into
 /// normalized logical coordinates `(lx, ly)` in `0.0..=1.0`, inverting `display_rotation`.
 #[must_use]
@@ -328,8 +336,8 @@ pub fn map_physical_to_logical_norm(
     norm_py: f32,
     display_rotation: Orientation,
 ) -> (f32, f32) {
-    let x = norm_px.clamp(0.0, 1.0);
-    let y = norm_py.clamp(0.0, 1.0);
+    let x = clamp_unit(norm_px);
+    let y = clamp_unit(norm_py);
     match display_rotation {
         Orientation::Deg0 => (x, y),
         Orientation::Deg90 => (y, 1.0 - x),
@@ -346,8 +354,8 @@ pub fn map_logical_to_physical_norm(
     norm_ly: f32,
     display_rotation: Orientation,
 ) -> (f32, f32) {
-    let x = norm_lx.clamp(0.0, 1.0);
-    let y = norm_ly.clamp(0.0, 1.0);
+    let x = clamp_unit(norm_lx);
+    let y = clamp_unit(norm_ly);
     match display_rotation {
         Orientation::Deg0 => (x, y),
         Orientation::Deg90 => (1.0 - y, x),

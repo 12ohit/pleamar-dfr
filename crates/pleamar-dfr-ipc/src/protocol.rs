@@ -97,6 +97,11 @@ impl ClientMessage {
                     }
                     None => buf.push(0),
                 }
+                if pixels.len() > MAX_PAYLOAD_BYTES {
+                    return Err(IpcError::Protocol(
+                        "outbound frame exceeds MAX_PAYLOAD_BYTES".into(),
+                    ));
+                }
                 buf.extend_from_slice(&(pixels.len() as u32).to_le_bytes());
                 buf.extend_from_slice(pixels);
                 TAG_CLIENT_FRAME
@@ -152,7 +157,17 @@ impl ClientMessage {
                     None
                 };
                 let pix_len = cur.read_u32()? as usize;
+                let expected = (width as usize)
+                    .checked_mul(height as usize)
+                    .and_then(|n| n.checked_mul(4))
+                    .ok_or_else(|| IpcError::Protocol("frame dimensions overflow".into()))?;
+                if pix_len != expected {
+                    return Err(IpcError::Protocol(format!(
+                        "frame pixel byte length {pix_len} does not match {width}x{height}x4 ({expected})"
+                    )));
+                }
                 let pixels = cur.read_bytes(pix_len)?.to_vec();
+                cur.finish()?;
                 Ok(Self::SubmitFrame {
                     width,
                     height,
@@ -165,14 +180,36 @@ impl ClientMessage {
                 let ktag = cur.read_u8()?;
                 let kval = cur.read_u16()?;
                 let action = decode_key_action(cur.read_u8()?)?;
+                cur.finish()?;
                 let key = decode_key_code(ktag, kval)?;
                 Ok(Self::EmitKey { key, action })
             }
-            TAG_CLIENT_BRIGHTNESS => Ok(Self::SetBrightness(cur.read_f32()?)),
-            TAG_CLIENT_BLANKED => Ok(Self::SetBlanked(cur.read_u8()? != 0)),
-            TAG_CLIENT_APPLY_CONFIG => Ok(Self::ApplyConfig(decode_user_config(&mut cur)?)),
-            TAG_CLIENT_PING => Ok(Self::Ping),
-            TAG_CLIENT_SNAPSHOT => Ok(Self::RequestSnapshot),
+            TAG_CLIENT_BRIGHTNESS => {
+                let level = cur.read_f32()?;
+                cur.finish()?;
+                if !level.is_finite() {
+                    return Err(IpcError::Protocol("non-finite brightness".into()));
+                }
+                Ok(Self::SetBrightness(level))
+            }
+            TAG_CLIENT_BLANKED => {
+                let blanked = cur.read_u8()? != 0;
+                cur.finish()?;
+                Ok(Self::SetBlanked(blanked))
+            }
+            TAG_CLIENT_APPLY_CONFIG => {
+                let cfg = decode_user_config(&mut cur)?;
+                cur.finish()?;
+                Ok(Self::ApplyConfig(cfg))
+            }
+            TAG_CLIENT_PING => {
+                cur.finish()?;
+                Ok(Self::Ping)
+            }
+            TAG_CLIENT_SNAPSHOT => {
+                cur.finish()?;
+                Ok(Self::RequestSnapshot)
+            }
             other => Err(IpcError::Protocol(format!("unknown client tag {other}"))),
         }
     }
@@ -228,6 +265,11 @@ impl DaemonMessage {
                 height,
                 pixels,
             } => {
+                if pixels.len() > MAX_PAYLOAD_BYTES {
+                    return Err(IpcError::Protocol(
+                        "outbound snapshot exceeds MAX_PAYLOAD_BYTES".into(),
+                    ));
+                }
                 buf.extend_from_slice(&width.to_le_bytes());
                 buf.extend_from_slice(&height.to_le_bytes());
                 buf.extend_from_slice(&(pixels.len() as u32).to_le_bytes());
@@ -256,6 +298,7 @@ impl DaemonMessage {
                 let brightness = cur.read_f32()?;
                 let blanked = cur.read_u8()? != 0;
                 let variant = decode_variant(cur.read_u8()?)?;
+                cur.finish()?;
                 Ok(Self::Hello {
                     version,
                     geometry: DisplayGeometry {
@@ -269,26 +312,52 @@ impl DaemonMessage {
                     variant,
                 })
             }
-            TAG_DAEMON_TOUCH => Ok(Self::Touch(TouchEvent {
-                slot: cur.read_u32()?,
-                phase: decode_touch_phase(cur.read_u8()?)?,
-                x: cur.read_f32()?,
-                y: cur.read_f32()?,
-                norm_x: cur.read_f32()?,
-                norm_y: cur.read_f32()?,
-                timestamp_ms: cur.read_u64()?,
-            })),
-            TAG_DAEMON_POWER => Ok(Self::PowerState {
-                brightness: cur.read_f32()?,
-                blanked: cur.read_u8()? != 0,
-            }),
-            TAG_DAEMON_FN => Ok(Self::FnState(cur.read_u8()? != 0)),
-            TAG_DAEMON_PONG => Ok(Self::Pong),
+            TAG_DAEMON_TOUCH => {
+                let ev = TouchEvent {
+                    slot: cur.read_u32()?,
+                    phase: decode_touch_phase(cur.read_u8()?)?,
+                    x: cur.read_f32()?,
+                    y: cur.read_f32()?,
+                    norm_x: cur.read_f32()?,
+                    norm_y: cur.read_f32()?,
+                    timestamp_ms: cur.read_u64()?,
+                };
+                cur.finish()?;
+                Ok(Self::Touch(ev))
+            }
+            TAG_DAEMON_POWER => {
+                let brightness = cur.read_f32()?;
+                let blanked = cur.read_u8()? != 0;
+                cur.finish()?;
+                Ok(Self::PowerState {
+                    brightness,
+                    blanked,
+                })
+            }
+            TAG_DAEMON_FN => {
+                let held = cur.read_u8()? != 0;
+                cur.finish()?;
+                Ok(Self::FnState(held))
+            }
+            TAG_DAEMON_PONG => {
+                cur.finish()?;
+                Ok(Self::Pong)
+            }
             TAG_DAEMON_SNAPSHOT => {
                 let width = cur.read_u32()?;
                 let height = cur.read_u32()?;
                 let pix_len = cur.read_u32()? as usize;
+                let expected = (width as usize)
+                    .checked_mul(height as usize)
+                    .and_then(|n| n.checked_mul(4))
+                    .ok_or_else(|| IpcError::Protocol("snapshot dimensions overflow".into()))?;
+                if pix_len != expected {
+                    return Err(IpcError::Protocol(format!(
+                        "snapshot pixel byte length {pix_len} does not match {width}x{height}x4 ({expected})"
+                    )));
+                }
                 let pixels = cur.read_bytes(pix_len)?.to_vec();
+                cur.finish()?;
                 Ok(Self::Snapshot {
                     width,
                     height,
@@ -411,12 +480,21 @@ impl<'a> Cursor<'a> {
     }
 
     fn read_bytes(&mut self, n: usize) -> Result<&'a [u8]> {
-        if self.pos + n > self.buf.len() {
-            return Err(IpcError::Protocol("unexpected end of IPC payload".into()));
-        }
-        let slice = &self.buf[self.pos..self.pos + n];
-        self.pos += n;
+        let end = self
+            .pos
+            .checked_add(n)
+            .filter(|&end| end <= self.buf.len())
+            .ok_or_else(|| IpcError::Protocol("unexpected end of IPC payload".into()))?;
+        let slice = &self.buf[self.pos..end];
+        self.pos = end;
         Ok(slice)
+    }
+
+    fn finish(&self) -> Result<()> {
+        if self.pos != self.buf.len() {
+            return Err(IpcError::Protocol("trailing bytes in IPC payload".into()));
+        }
+        Ok(())
     }
 
     fn read_u8(&mut self) -> Result<u8> {
@@ -539,7 +617,10 @@ const fn encode_key_code(k: KeyCode) -> (u8, u16) {
 fn decode_key_code(tag: u8, val: u16) -> Result<KeyCode> {
     match tag {
         0 => Ok(KeyCode::Esc),
-        1 => Ok(KeyCode::Function(val as u8)),
+        1 if (1..=24).contains(&val) => Ok(KeyCode::Function(val as u8)),
+        1 => Err(IpcError::Protocol(format!(
+            "invalid function key index {val}"
+        ))),
         2 => Ok(KeyCode::BrightnessDown),
         3 => Ok(KeyCode::BrightnessUp),
         4 => Ok(KeyCode::KbdIllumDown),

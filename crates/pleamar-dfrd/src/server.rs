@@ -4,9 +4,9 @@
 
 use crate::fallback::FallbackStrip;
 use pleamar_dfr_hal::{
-    BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyEmitter,
-    Orientation, PixelFormat, PixelShiftConfig, PixelShiftManager, TouchEvent, TouchInputBackend,
-    TouchPhase, TouchbarVariant, UserConfig, apply_pixel_shift, transform_frame,
+    BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyAction, KeyCode,
+    KeyEmitter, Orientation, PixelFormat, PixelShiftConfig, PixelShiftManager, TouchEvent,
+    TouchInputBackend, TouchPhase, TouchbarVariant, UserConfig, apply_pixel_shift, transform_frame,
     transform_frame_to_vec,
 };
 use pleamar_dfr_hw::backlight::BacklightConfig;
@@ -19,6 +19,7 @@ use pleamar_dfr_hw::{
 use pleamar_dfr_ipc::IpcError;
 use pleamar_dfr_ipc::protocol::{ClientMessage, DaemonMessage, FrameAccumulator, PROTOCOL_VERSION};
 use std::collections::{HashSet, VecDeque};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -100,6 +101,9 @@ pub struct DaemonEngine {
     keys: Box<dyn KeyEmitter>,
     listener: UnixListener,
     clients: Vec<ClientConn>,
+    next_client_id: u64,
+    active_client_id: Option<u64>,
+    manual_brightness_override: bool,
     touchbar_variant: TouchbarVariant,
     variant_source: VariantSource,
     fallback: FallbackStrip,
@@ -121,12 +125,15 @@ pub struct DaemonEngine {
 }
 
 struct ClientConn {
+    id: u64,
+    peer_uid: u32,
     stream: UnixStream,
     rx_acc: FrameAccumulator,
     pending_rx: VecDeque<ClientMessage>,
     last_config: Option<UserConfig>,
     last_phys_frame: Option<Arc<Vec<u8>>>,
     last_dirty_rect: Option<[u32; 4]>,
+    held_keys: HashSet<KeyCode>,
 }
 
 impl DaemonConfig {
@@ -249,6 +256,9 @@ impl DaemonEngine {
             keys,
             listener,
             clients: Vec::new(),
+            next_client_id: 1,
+            active_client_id: None,
+            manual_brightness_override: false,
             cached_phys_frame: None,
             shifted_scratch: vec![0u8; phys_len],
             fallback_phys_scratch: vec![0u8; phys_len],
@@ -264,7 +274,7 @@ impl DaemonEngine {
         if backends_ready {
             engine.sync_backlight_after_attach(now);
         }
-        engine.render_fallback();
+        engine.render_fallback(now);
         Ok(engine)
     }
 
@@ -288,6 +298,7 @@ impl DaemonEngine {
     pub fn on_prepare_for_sleep(&mut self, sleeping: bool, now: Instant) {
         if sleeping {
             println!("pleamar-dfrd · PrepareForSleep(true): releasing Touch Bar handles");
+            self.release_all_client_keys();
             self.recovery.on_prepare_for_sleep(true, now);
             self.suppressed_touch_slots.clear();
             let _ = self.display.release_device();
@@ -368,7 +379,7 @@ impl DaemonEngine {
         self.poll_adaptive_brightness(now);
 
         if self.pixel_shift.tick(now).is_some() {
-            self.re_present_cached();
+            self.re_present_cached(now);
         }
         if let Some(bl) = self.backlight.as_deref_mut()
             && bl.is_active()
@@ -406,6 +417,7 @@ impl DaemonEngine {
     }
 
     fn handle_hardware_disconnect(&mut self, now: Instant) {
+        self.release_all_client_keys();
         let err = HalError::Disconnected("Touch Bar device disconnected".into());
         let action = self.recovery.on_hal_error(&err, now);
         self.suppressed_touch_slots.clear();
@@ -456,7 +468,9 @@ impl DaemonEngine {
             self.fallback_phys_scratch.resize(phys_len, 0);
             self.touch.set_display_geometry(new_geom);
             self.cached_phys_frame = None;
+            self.release_all_client_keys();
             self.clients.clear();
+            self.active_client_id = None;
         }
 
         if !self.touch.is_active()
@@ -479,7 +493,9 @@ impl DaemonEngine {
         let variant_changed = new_variant != self.touchbar_variant;
         if variant_changed {
             self.touchbar_variant = new_variant;
+            self.release_all_client_keys();
             self.clients.clear();
+            self.active_client_id = None;
         }
         if geom_changed || variant_changed {
             let (inset_x, inset_y) = self.config.pixel_shift.safe_insets();
@@ -512,25 +528,16 @@ impl DaemonEngine {
                 println!("pleamar-dfrd · input {} ({:?})", path.display(), name);
             }
             let held = kbd.is_fn_held();
-            while let Some(conn) = self.clients.last_mut() {
-                if DaemonMessage::FnState(held)
-                    .write_to(&mut conn.stream)
-                    .is_err()
-                {
-                    self.clients.pop();
-                } else {
-                    break;
-                }
-            }
+            self.broadcast_fn_state(held, now);
         }
 
         self.recovery.mark_recovered();
         self.force_usb_cycle_next = false;
         self.sync_backlight_after_attach(now);
         if self.cached_phys_frame.is_some() {
-            self.re_present_cached();
+            self.re_present_cached(now);
         } else {
-            self.render_fallback();
+            self.render_fallback(now);
         }
         println!(
             "pleamar-dfrd · Touch Bar hardware active ({}x{}, {}°)",
@@ -551,6 +558,7 @@ impl DaemonEngine {
             let _ = self.oled_power.note_activity(now, bl);
             let _ = bl.set_brightness(self.config.oled_power.active_brightness);
         }
+        self.refresh_adaptive_brightness(now);
     }
 
     fn poll_keyboard(&mut self, now: Instant) {
@@ -578,15 +586,52 @@ impl DaemonEngine {
             if self.config.debug_touch {
                 eprintln!("pleamar-dfrd · fn_held={held}");
             }
-            if let Some(conn) = self.clients.last_mut()
-                && DaemonMessage::FnState(held)
-                    .write_to(&mut conn.stream)
-                    .is_err()
-            {
-                self.clients.pop();
-                self.sync_after_active_client_change(now);
-            }
+            self.broadcast_fn_state(held, now);
         }
+    }
+
+    fn broadcast_fn_state(&mut self, held: bool, now: Instant) {
+        if self.clients.is_empty() {
+            return;
+        }
+        let last_idx = self.clients.len() - 1;
+        let mut failed = Vec::with_capacity(self.clients.len());
+        for conn in &mut self.clients {
+            failed.push(
+                DaemonMessage::FnState(held)
+                    .write_to(&mut conn.stream)
+                    .is_err(),
+            );
+        }
+        if !failed.iter().any(|&f| f) {
+            return;
+        }
+        let active_dropped = failed[last_idx];
+        let mut released_keys = Vec::new();
+        let mut idx = 0usize;
+        self.clients.retain_mut(|conn| {
+            let keep = !failed[idx];
+            if !keep {
+                released_keys.extend(conn.held_keys.drain());
+            }
+            idx += 1;
+            keep
+        });
+        for key in released_keys {
+            let _ = self.keys.emit_key(key, KeyAction::Release);
+        }
+        if active_dropped {
+            self.sync_after_active_client_change(now);
+        }
+    }
+
+    fn refresh_adaptive_brightness(&mut self, now: Instant) {
+        if !self.config.adaptive_brightness {
+            return;
+        }
+        self.last_primary_level = None;
+        self.last_adaptive_check = now;
+        self.apply_adaptive_brightness_now();
     }
 
     fn poll_adaptive_brightness(&mut self, now: Instant) {
@@ -597,6 +642,10 @@ impl DaemonEngine {
             return;
         }
         self.last_adaptive_check = now;
+        self.apply_adaptive_brightness_now();
+    }
+
+    fn apply_adaptive_brightness_now(&mut self) {
         if self.config.primary_backlight_dir.is_none()
             && self.config.auto_discover_primary_backlight
         {
@@ -643,6 +692,22 @@ impl DaemonEngine {
         loop {
             match self.listener.accept() {
                 Ok((mut stream, _)) => {
+                    let Some(peer_uid) = query_peer_uid(&stream) else {
+                        eprintln!("pleamar-dfrd: rejecting IPC client (failed SO_PEERCRED)");
+                        continue;
+                    };
+                    let active_owner = self
+                        .clients
+                        .last()
+                        .map(|c| c.peer_uid)
+                        .filter(|&uid| uid != 0);
+                    if !is_peer_uid_authorized(peer_uid, active_owner) {
+                        eprintln!(
+                            "pleamar-dfrd: rejecting unauthorized IPC client from uid {peer_uid}"
+                        );
+                        continue;
+                    }
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
                     let (brightness, blanked) = self.read_power_state();
                     let hello = DaemonMessage::Hello {
                         version: PROTOCOL_VERSION,
@@ -661,19 +726,28 @@ impl DaemonEngine {
                     {
                         continue;
                     }
+                    let _ = stream.set_write_timeout(None);
                     if stream.set_nonblocking(true).is_err() {
                         continue;
                     }
                     if self.clients.len() >= MAX_CLIENTS {
-                        self.clients.remove(0);
+                        let evicted = self.clients.remove(0);
+                        for key in evicted.held_keys {
+                            let _ = self.keys.emit_key(key, KeyAction::Release);
+                        }
                     }
+                    let id = self.next_client_id;
+                    self.next_client_id = self.next_client_id.saturating_add(1);
                     self.clients.push(ClientConn {
+                        id,
+                        peer_uid,
                         stream,
                         rx_acc: FrameAccumulator::new(),
                         pending_rx: VecDeque::new(),
                         last_config: None,
                         last_phys_frame: None,
                         last_dirty_rect: None,
+                        held_keys: HashSet::new(),
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -758,7 +832,11 @@ impl DaemonEngine {
                     drop_client = true;
                 }
                 if drop_client {
-                    self.clients.pop();
+                    if let Some(removed) = self.clients.pop() {
+                        for key in removed.held_keys {
+                            let _ = self.keys.emit_key(key, KeyAction::Release);
+                        }
+                    }
                     active_dropped = true;
                 }
             } else {
@@ -771,7 +849,7 @@ impl DaemonEngine {
         if active_dropped {
             self.sync_after_active_client_change(now);
         } else if self.clients.is_empty() && fallback_dirty {
-            self.render_fallback();
+            self.render_fallback(now);
         }
     }
 
@@ -780,6 +858,7 @@ impl DaemonEngine {
             return;
         }
         let last_idx = self.clients.len() - 1;
+        let prev_active_id = self.active_client_id;
         let mut disconnected = vec![false; self.clients.len()];
         let mut snapshot_only = vec![false; self.clients.len()];
         let mut frame_updated = vec![false; self.clients.len()];
@@ -817,18 +896,40 @@ impl DaemonEngine {
                         pixels,
                     } => {
                         let expected = self.geometry.physical_dimensions();
-                        if (width, height) == expected && format == self.geometry.pixel_format {
+                        let expected_bytes = self.geometry.physical_byte_len();
+                        if (width, height) == expected
+                            && format == self.geometry.pixel_format
+                            && pixels.len() == expected_bytes
+                        {
                             let frame = Arc::new(pixels);
                             self.clients[idx].last_phys_frame = Some(Arc::clone(&frame));
                             self.clients[idx].last_dirty_rect = dirty_rect;
                             frame_updated[idx] = true;
                             if is_active {
-                                self.present_physical_frame(frame, dirty_rect);
+                                let cid = self.clients[idx].id;
+                                if self.active_client_id != Some(cid) {
+                                    self.release_other_client_keys(cid);
+                                    self.active_client_id = Some(cid);
+                                }
+                                self.present_physical_frame(frame, dirty_rect, now);
                             }
                         }
                     }
                     ClientMessage::EmitKey { key, action } => {
                         if is_active {
+                            let cid = self.clients[idx].id;
+                            if self.active_client_id != Some(cid) {
+                                self.release_other_client_keys(cid);
+                                self.active_client_id = Some(cid);
+                            }
+                            match action {
+                                KeyAction::Press => {
+                                    self.clients[idx].held_keys.insert(key);
+                                }
+                                KeyAction::Release | KeyAction::Tap => {
+                                    self.clients[idx].held_keys.remove(&key);
+                                }
+                            }
                             if let Some(bl) = self.backlight.as_deref_mut() {
                                 let _ = self.oled_power.note_activity(now, bl);
                             }
@@ -836,18 +937,39 @@ impl DaemonEngine {
                         }
                     }
                     ClientMessage::SetBrightness(level) => {
-                        if is_active && let Some(bl) = self.backlight.as_deref_mut() {
-                            let _ = self.oled_power.set_active_brightness(level, bl);
+                        if is_active {
+                            let cid = self.clients[idx].id;
+                            if self.active_client_id != Some(cid) {
+                                self.release_other_client_keys(cid);
+                                self.active_client_id = Some(cid);
+                            }
+                            if let Some(bl) = self.backlight.as_deref_mut()
+                                && self.oled_power.set_active_brightness(level, bl).is_ok()
+                            {
+                                self.manual_brightness_override = true;
+                            }
                         }
                     }
                     ClientMessage::SetBlanked(blanked) => {
-                        if is_active && let Some(bl) = self.backlight.as_deref_mut() {
-                            let _ = bl.set_blanked(blanked);
+                        if is_active {
+                            let cid = self.clients[idx].id;
+                            if self.active_client_id != Some(cid) {
+                                self.release_other_client_keys(cid);
+                                self.active_client_id = Some(cid);
+                            }
+                            if let Some(bl) = self.backlight.as_deref_mut() {
+                                let _ = self.oled_power.set_blanked(blanked, now, bl);
+                            }
                         }
                     }
                     ClientMessage::ApplyConfig(cfg) => {
                         self.clients[idx].last_config = Some(cfg.clone());
                         if is_active {
+                            let cid = self.clients[idx].id;
+                            if self.active_client_id != Some(cid) {
+                                self.release_other_client_keys(cid);
+                                self.active_client_id = Some(cid);
+                            }
                             self.apply_user_config(&cfg, now);
                         }
                     }
@@ -858,7 +980,7 @@ impl DaemonEngine {
                         if let Ok((width, height, pixels)) = self.capture_logical_rgba() {
                             let stream = &mut self.clients[idx].stream;
                             let _ = stream.set_nonblocking(false);
-                            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
                             let _ = DaemonMessage::Snapshot {
                                 width,
                                 height,
@@ -872,30 +994,64 @@ impl DaemonEngine {
             }
         }
 
-        let active_disconnected = disconnected[last_idx] && !snapshot_only[last_idx];
-        let active_was_snapshot = snapshot_only[last_idx];
-        if disconnected.iter().any(|&d| d) || snapshot_only.iter().any(|&s| s) {
+        let any_removed = disconnected.iter().any(|&d| d) || snapshot_only.iter().any(|&s| s);
+        if any_removed {
+            let any_non_snapshot_disconnected =
+                (0..self.clients.len()).any(|i| disconnected[i] && !snapshot_only[i]);
+            let active_was_snapshot = snapshot_only[last_idx];
+            let mut released_keys = Vec::new();
             let mut idx = 0;
             let mut last_updated = false;
-            self.clients.retain(|_| {
+            self.clients.retain_mut(|conn| {
                 let keep = !disconnected[idx] && !snapshot_only[idx];
                 if keep {
                     last_updated = frame_updated[idx];
+                } else {
+                    released_keys.extend(conn.held_keys.drain());
                 }
                 idx += 1;
                 keep
             });
-            if active_disconnected {
+            for key in released_keys {
+                let _ = self.keys.emit_key(key, KeyAction::Release);
+            }
+            let new_last_id = self.clients.last().map(|c| c.id);
+            let active_changed = prev_active_id.is_some() && new_last_id != prev_active_id;
+            let became_empty = self.clients.is_empty() && any_non_snapshot_disconnected;
+            if active_changed || became_empty {
                 self.sync_after_active_client_change(now);
             } else if active_was_snapshot
                 && last_updated
-                && let Some((Some(frame), dirty)) = self
+                && let Some((Some(frame), dirty, cid)) = self
                     .clients
                     .last()
-                    .map(|c| (c.last_phys_frame.clone(), c.last_dirty_rect))
+                    .map(|c| (c.last_phys_frame.clone(), c.last_dirty_rect, c.id))
             {
-                self.present_physical_frame(frame, dirty);
+                self.active_client_id = Some(cid);
+                self.present_physical_frame(frame, dirty, now);
             }
+        }
+    }
+
+    fn release_all_client_keys(&mut self) {
+        let mut to_release = Vec::new();
+        for conn in &mut self.clients {
+            to_release.extend(conn.held_keys.drain());
+        }
+        for key in to_release {
+            let _ = self.keys.emit_key(key, KeyAction::Release);
+        }
+    }
+
+    fn release_other_client_keys(&mut self, active_id: u64) {
+        let mut to_release = Vec::new();
+        for conn in &mut self.clients {
+            if conn.id != active_id {
+                to_release.extend(conn.held_keys.drain());
+            }
+        }
+        for key in to_release {
+            let _ = self.keys.emit_key(key, KeyAction::Release);
         }
     }
 
@@ -903,9 +1059,10 @@ impl DaemonEngine {
         let fn_held = self.keyboard.as_ref().map(KeyboardMonitor::is_fn_held);
 
         while !self.clients.is_empty() {
-            let (cfg, frame, dirty) = {
+            let (cid, cfg, frame, dirty) = {
                 let conn = self.clients.last().expect("non-empty clients");
                 (
+                    conn.id,
                     conn.last_config
                         .clone()
                         .unwrap_or_else(|| self.base_user_config.clone()),
@@ -913,6 +1070,7 @@ impl DaemonEngine {
                     conn.last_dirty_rect,
                 )
             };
+            self.active_client_id = Some(cid);
             self.apply_user_config(&cfg, now);
             let (brightness, blanked) = self.read_power_state();
 
@@ -922,7 +1080,11 @@ impl DaemonEngine {
                     .write_to(&mut conn.stream)
                     .is_err()
             {
-                self.clients.pop();
+                if let Some(removed) = self.clients.pop() {
+                    for key in removed.held_keys {
+                        let _ = self.keys.emit_key(key, KeyAction::Release);
+                    }
+                }
                 continue;
             }
             let power = DaemonMessage::PowerState {
@@ -930,29 +1092,35 @@ impl DaemonEngine {
                 blanked,
             };
             if power.write_to(&mut conn.stream).is_err() {
-                self.clients.pop();
+                if let Some(removed) = self.clients.pop() {
+                    for key in removed.held_keys {
+                        let _ = self.keys.emit_key(key, KeyAction::Release);
+                    }
+                }
                 continue;
             }
 
             if let Some(frame) = frame {
-                self.present_physical_frame(frame, dirty);
+                self.present_physical_frame(frame, dirty, now);
             } else {
-                self.render_fallback();
+                self.render_fallback(now);
             }
             return;
         }
 
+        self.active_client_id = None;
         let base = self.base_user_config.clone();
         self.apply_user_config(&base, now);
-        self.render_fallback();
+        self.render_fallback(now);
     }
 
     /// Validates, clamps, and applies a [`UserConfig`] snapshot dynamically.
     pub fn apply_user_config(&mut self, raw: &UserConfig, now: Instant) {
         let (sanitized, warnings) = raw.sanitized();
-        if sanitized == self.config.to_user_config() {
+        if sanitized == self.config.to_user_config() && !self.manual_brightness_override {
             return;
         }
+        self.manual_brightness_override = false;
         for w in warnings {
             eprintln!("pleamar-dfrd: config warning: {w}");
         }
@@ -975,9 +1143,9 @@ impl DaemonEngine {
             if self.clients.is_empty()
                 && (insets_changed || self.pixel_shift.current_offset() != prev_offset)
             {
-                self.render_fallback();
+                self.render_fallback(now);
             } else if self.pixel_shift.current_offset() != prev_offset {
-                self.re_present_cached();
+                self.re_present_cached(now);
             }
         }
 
@@ -994,9 +1162,7 @@ impl DaemonEngine {
         }
 
         if self.config.adaptive_brightness {
-            self.last_primary_level = None;
-            self.last_adaptive_check = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
-            self.poll_adaptive_brightness(now);
+            self.refresh_adaptive_brightness(now);
         }
     }
 
@@ -1020,7 +1186,7 @@ impl DaemonEngine {
         ))
     }
 
-    fn render_fallback(&mut self) {
+    fn render_fallback(&mut self, now: Instant) {
         let logical = self.fallback.render_rgba();
         if transform_frame(
             &logical,
@@ -1034,20 +1200,25 @@ impl DaemonEngine {
         .is_ok()
         {
             let frame = Arc::new(self.fallback_phys_scratch.clone());
-            self.present_physical_frame(frame, None);
+            self.present_physical_frame(frame, None, now);
         }
     }
 
-    fn present_physical_frame(&mut self, phys_pixels: Arc<Vec<u8>>, dirty_rect: Option<[u32; 4]>) {
+    fn present_physical_frame(
+        &mut self,
+        phys_pixels: Arc<Vec<u8>>,
+        dirty_rect: Option<[u32; 4]>,
+        now: Instant,
+    ) {
         self.cached_phys_frame = Some(phys_pixels);
-        self.present_cached_with_dirty(dirty_rect);
+        self.present_cached_with_dirty(dirty_rect, now);
     }
 
-    fn re_present_cached(&mut self) {
-        self.present_cached_with_dirty(None);
+    fn re_present_cached(&mut self, now: Instant) {
+        self.present_cached_with_dirty(None, now);
     }
 
-    fn present_cached_with_dirty(&mut self, dirty_rect: Option<[u32; 4]>) {
+    fn present_cached_with_dirty(&mut self, dirty_rect: Option<[u32; 4]>, now: Instant) {
         if self.recovery.state() != HardwareState::Healthy {
             return;
         }
@@ -1077,7 +1248,7 @@ impl DaemonEngine {
                 Err(err) => {
                     eprintln!("pleamar-dfrd: display present error: {err}");
                     if matches!(err, HalError::Disconnected(_)) {
-                        self.handle_hardware_disconnect(Instant::now());
+                        self.handle_hardware_disconnect(now);
                     }
                 }
             }
@@ -1097,6 +1268,7 @@ impl DaemonEngine {
 
 impl Drop for DaemonEngine {
     fn drop(&mut self) {
+        self.release_all_client_keys();
         let _ = std::fs::remove_file(&self.config.socket_path);
     }
 }
@@ -1108,4 +1280,124 @@ const fn logical_shift_to_physical(dx: i32, dy: i32, rot: Orientation) -> (i32, 
         Orientation::Deg180 => (-dx, -dy),
         Orientation::Deg270 => (dy, -dx),
     }
+}
+
+fn query_peer_uid(stream: &UnixStream) -> Option<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast::<libc::c_void>(),
+            &raw mut len,
+        )
+    };
+    if rc == 0 && len as usize == std::mem::size_of::<libc::ucred>() {
+        Some(cred.uid)
+    } else {
+        None
+    }
+}
+
+fn is_peer_uid_authorized(peer_uid: u32, active_owner_uid: Option<u32>) -> bool {
+    let daemon_euid = unsafe { libc::geteuid() };
+    let sudo_uid = std::env::var("SUDO_UID")
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok());
+    is_peer_uid_authorized_in(
+        peer_uid,
+        daemon_euid,
+        sudo_uid,
+        active_owner_uid,
+        Path::new("/run/systemd/seats/seat0"),
+        Path::new("/run/systemd/sessions"),
+    )
+}
+
+/// Evaluates whether `peer_uid` is authorized to connect to `pleamar-dfrd`'s IPC socket.
+#[must_use]
+pub fn is_peer_uid_authorized_in(
+    peer_uid: u32,
+    daemon_euid: u32,
+    sudo_uid: Option<u32>,
+    active_owner_uid: Option<u32>,
+    systemd_seat0_path: &Path,
+    systemd_sessions_dir: &Path,
+) -> bool {
+    if peer_uid == 0 || peer_uid == daemon_euid {
+        return true;
+    }
+    if daemon_euid != 0 {
+        return false;
+    }
+    if sudo_uid == Some(peer_uid) {
+        return true;
+    }
+    if systemd_seat0_path.is_file() {
+        if let Ok(seat_text) = std::fs::read_to_string(systemd_seat0_path) {
+            for line in seat_text.lines() {
+                if let Some(uid_str) = line.strip_prefix("ACTIVE_UID=")
+                    && uid_str.trim().parse::<u32>().ok() == Some(peer_uid)
+                {
+                    return true;
+                }
+                if let Some(sess_id) = line.strip_prefix("ACTIVE=")
+                    && session_matches_uid(&systemd_sessions_dir.join(sess_id.trim()), peer_uid)
+                {
+                    return true;
+                }
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(systemd_sessions_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() && session_is_active_seat0_uid(&p, peer_uid) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    // Non-systemd fallback: reject system accounts (`< 1000` / `nobody` 65534)
+    // and prevent cross-user hijacking when a non-root session already owns the bar.
+    if peer_uid < 1000 || peer_uid == 65534 {
+        return false;
+    }
+    active_owner_uid.is_none_or(|owner| owner == peer_uid)
+}
+
+fn session_matches_uid(session_path: &Path, target_uid: u32) -> bool {
+    let Ok(text) = std::fs::read_to_string(session_path) else {
+        return false;
+    };
+    text.lines().any(|line| {
+        line.strip_prefix("UID=")
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            == Some(target_uid)
+    })
+}
+
+fn session_is_active_seat0_uid(session_path: &Path, target_uid: u32) -> bool {
+    let Ok(text) = std::fs::read_to_string(session_path) else {
+        return false;
+    };
+    let mut uid_ok = false;
+    let mut seat_ok = false;
+    let mut active_ok = false;
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("UID=") {
+            uid_ok = v.trim().parse::<u32>().ok() == Some(target_uid);
+        } else if let Some(v) = line.strip_prefix("SEAT=") {
+            seat_ok = v.trim() == "seat0";
+        } else if let Some(v) = line.strip_prefix("STATE=") {
+            active_ok = v.trim() == "active";
+        }
+    }
+    uid_ok && seat_ok && active_ok
 }

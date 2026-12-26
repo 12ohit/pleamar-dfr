@@ -143,16 +143,25 @@ fn main() {
                 }
             }
             "--fps" => {
-                fps = args.next().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
-                    eprintln!("--fps requires a positive integer");
-                    std::process::exit(2);
-                });
+                fps = args
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .filter(|&v| v > 0)
+                    .unwrap_or_else(|| {
+                        eprintln!("--fps requires a positive integer");
+                        std::process::exit(2);
+                    });
             }
             "--seconds" => {
-                seconds = Some(args.next().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
-                    eprintln!("--seconds requires a number");
-                    std::process::exit(2);
-                }));
+                seconds = Some(
+                    args.next()
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .unwrap_or_else(|| {
+                            eprintln!("--seconds requires a positive finite number");
+                            std::process::exit(2);
+                        }),
+                );
             }
             "--reduced-motion" => reduced_motion = true,
             "--no-permissions" => no_permissions = true,
@@ -344,20 +353,44 @@ struct FileStamp {
     exists: bool,
     len: u64,
     modified: Option<SystemTime>,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime_ns: i64,
 }
 
 impl FileStamp {
     fn of(path: &Path) -> Self {
         match std::fs::metadata(path) {
-            Ok(meta) => Self {
-                exists: true,
-                len: meta.len(),
-                modified: meta.modified().ok(),
-            },
+            Ok(meta) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    Self {
+                        exists: true,
+                        len: meta.len(),
+                        modified: meta.modified().ok(),
+                        ino: meta.ino(),
+                        ctime_ns: meta.ctime_nsec(),
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    Self {
+                        exists: true,
+                        len: meta.len(),
+                        modified: meta.modified().ok(),
+                    }
+                }
+            }
             Err(_) => Self {
                 exists: false,
                 len: 0,
                 modified: None,
+                #[cfg(unix)]
+                ino: 0,
+                #[cfg(unix)]
+                ctime_ns: 0,
             },
         }
     }

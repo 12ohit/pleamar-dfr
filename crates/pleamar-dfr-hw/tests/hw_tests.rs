@@ -936,5 +936,30 @@ fn oled_power_manager_zero_timeouts_dim_cap_and_dynamic_update() {
     assert!(!bl.is_blanked().unwrap());
     assert!((bl.brightness().unwrap() - 0.4).abs() < 0.02);
 
+    // Non-finite brightness must fail cleanly without poisoning active_brightness.
+    assert!(pm.set_active_brightness(f32::NAN, &mut bl).is_err());
+    pm.note_activity(t0 + Duration::from_secs(31), &mut bl)
+        .unwrap();
+    assert!((bl.brightness().unwrap() - 0.4).abs() < 0.02);
+
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn keyboard_tracker_separates_combo_btns_and_unknown_usb_id_falls_back() {
+    let mut tracker = KeyboardStateTracker::default();
+    // BTN_LEFT (0x110) must not trigger keyboard wake; KEY_A (30) must not trigger pointer wake.
+    let btn_act = tracker.process_events(&[raw_ev(1, 0, 1, 0x110, 1)]);
+    assert!(!btn_act.any_key_activity);
+    let key_ptr = KeyboardStateTracker::process_pointer_events(&[raw_ev(1, 0, 1, 30, 1)]);
+    assert!(!key_ptr.any_pointer_activity);
+    let btn_ptr = KeyboardStateTracker::process_pointer_events(&[raw_ev(1, 0, 1, 0x110, 1)]);
+    assert!(btn_ptr.any_pointer_activity);
+
+    // Unknown Apple USB product ID falls back cleanly instead of panicking.
+    let geom = DisplayGeometry::macbook_intel_2170x60();
+    assert_eq!(
+        resolve_touchbar_variant_with_source(None, None, None, Some((0x05ac, 0x9999)), geom),
+        (TouchbarVariant::T2NoEsc, VariantSource::GeometryFallback)
+    );
 }

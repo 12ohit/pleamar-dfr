@@ -370,7 +370,18 @@ pub struct OledPowerManager {
 impl OledPowerManager {
     /// Creates a new [`OledPowerManager`] initialized as active at `now`.
     #[must_use]
-    pub fn new(config: OledPowerConfig, now: Instant) -> Self {
+    pub fn new(mut config: OledPowerConfig, now: Instant) -> Self {
+        let defaults = OledPowerConfig::default();
+        config.active_brightness = if config.active_brightness.is_finite() {
+            config.active_brightness.clamp(0.0, 1.0)
+        } else {
+            defaults.active_brightness
+        };
+        config.dim_brightness = if config.dim_brightness.is_finite() {
+            config.dim_brightness.clamp(0.0, 1.0)
+        } else {
+            defaults.dim_brightness
+        };
         Self {
             last_applied_brightness: config.active_brightness,
             config,
@@ -391,10 +402,35 @@ impl OledPowerManager {
         level: f32,
         backend: &mut dyn BacklightBackend,
     ) -> pleamar_dfr_hal::Result<()> {
+        if !level.is_finite() {
+            return Err(HalError::InvalidValue(format!(
+                "brightness {level} must be finite within 0.0..=1.0"
+            )));
+        }
         let clamped = level.clamp(0.0, 1.0);
         self.config.active_brightness = clamped;
         if self.state == OledPowerState::Active {
             self.apply_brightness(clamped, backend)?;
+        }
+        Ok(())
+    }
+
+    /// Explicitly blanks or unblanks the OLED while keeping internal power state in sync.
+    pub fn set_blanked(
+        &mut self,
+        blanked: bool,
+        now: Instant,
+        backend: &mut dyn BacklightBackend,
+    ) -> pleamar_dfr_hal::Result<()> {
+        if blanked {
+            backend.set_blanked(true)?;
+            self.state = OledPowerState::Blanked;
+            self.last_applied_brightness = 0.0;
+        } else {
+            self.last_activity = now;
+            backend.set_blanked(false)?;
+            self.state = OledPowerState::Active;
+            self.apply_brightness(self.config.active_brightness, backend)?;
         }
         Ok(())
     }
@@ -425,6 +461,17 @@ impl OledPowerManager {
         now: Instant,
         backend: &mut dyn BacklightBackend,
     ) -> pleamar_dfr_hal::Result<OledPowerState> {
+        let defaults = OledPowerConfig::default();
+        new_config.active_brightness = if new_config.active_brightness.is_finite() {
+            new_config.active_brightness.clamp(0.0, 1.0)
+        } else {
+            defaults.active_brightness
+        };
+        new_config.dim_brightness = if new_config.dim_brightness.is_finite() {
+            new_config.dim_brightness.clamp(0.0, 1.0)
+        } else {
+            defaults.dim_brightness
+        };
         if preserve_active_brightness {
             new_config.active_brightness = self.config.active_brightness;
         }

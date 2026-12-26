@@ -2,11 +2,14 @@
 //! `pleamar-dfr` universal binary tarball distributions.
 
 use std::env;
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SETUP_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -238,7 +241,13 @@ fn is_root() -> bool {
 }
 
 fn is_root_destdir(destdir: &Path) -> bool {
-    destdir == Path::new("/")
+    if let Ok(canon) = fs::canonicalize(destdir) {
+        return canon == Path::new("/");
+    }
+    let mut non_cur = destdir
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir));
+    matches!(non_cur.next(), Some(Component::RootDir)) && non_cur.next().is_none()
 }
 
 fn dest_path(destdir: &Path, rel: &str) -> PathBuf {
@@ -320,18 +329,44 @@ fn install_bytes(dest: &Path, bytes: &[u8], mode: u32, dry_run: bool) -> io::Res
     if dry_run {
         return Ok(());
     }
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    // Write to a sibling temp file and rename atomically so replacing a running binary succeeds (avoids ETXTBSY).
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    // Write to an exclusively created sibling temp file (`O_CREAT | O_EXCL`) and rename atomically
+    // so replacing a running binary avoids ETXTBSY and resists symlink/race hazards.
     let file_name = dest
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("pleamar-tmp");
-    let tmp = dest.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
-    fs::write(&tmp, bytes)?;
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
-    fs::rename(&tmp, dest)?;
+    let pid = std::process::id();
+    let (tmp, mut file) = loop {
+        let seq = SETUP_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{file_name}.tmp.{pid}.{seq}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => break (candidate, f),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let write_res = file
+        .set_permissions(fs::Permissions::from_mode(mode))
+        .and_then(|()| file.write_all(bytes))
+        .and_then(|()| file.flush());
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -557,13 +592,22 @@ fn install_system(opts: &Options, exe_path: Option<&Path>) -> Result<(), String>
     Ok(())
 }
 
+fn is_valid_posix_username(name: &str) -> bool {
+    !name.is_empty()
+        && name != "root"
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
 fn enable_sudo_user_service(dry_run: bool) {
     let Ok(sudo_user) = env::var("SUDO_USER") else {
         println!("Run as your desktop user to start the session renderer:");
         println!("  systemctl --user enable --now pleamar-dfr.service");
         return;
     };
-    if sudo_user.is_empty() || sudo_user == "root" {
+    if !is_valid_posix_username(&sudo_user) {
         return;
     }
     let machine_arg = format!("{sudo_user}@");
@@ -590,7 +634,7 @@ fn disable_sudo_user_service(dry_run: bool) {
     let Ok(sudo_user) = env::var("SUDO_USER") else {
         return;
     };
-    if sudo_user.is_empty() || sudo_user == "root" {
+    if !is_valid_posix_username(&sudo_user) {
         return;
     }
     let machine_arg = format!("{sudo_user}@");

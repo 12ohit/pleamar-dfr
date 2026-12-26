@@ -240,7 +240,11 @@ impl Platform for DfrPlatform {
         _instance: wgpu::Instance,
         to_render: Sender<ToRender>,
     ) {
-        let geometry = self.display.lock().unwrap().geometry();
+        let geometry = self
+            .display
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .geometry();
         let (surface_idx, origin) = surfaces
             .iter()
             .enumerate()

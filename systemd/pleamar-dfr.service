@@ -1,6 +1,6 @@
 [Unit]
 Description=Pleamar Touch Bar User Session Renderer
-Documentation=https://github.com/pleamar-dfr/pleamar-dfr
+Documentation=https://github.com/12ohit/pleamar-dfr
 After=graphical-session.target
 PartOf=graphical-session.target
 

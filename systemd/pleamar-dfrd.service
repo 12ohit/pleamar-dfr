@@ -1,6 +1,6 @@
 [Unit]
 Description=Pleamar Touch Bar Hardware Bridge Daemon
-Documentation=https://github.com/pleamar-dfr/pleamar-dfr
+Documentation=https://github.com/12ohit/pleamar-dfr
 After=systemd-udevd.service local-fs.target
 Wants=systemd-udevd.service
 

@@ -131,8 +131,8 @@ impl SimulatorBackend {
     ) {
         let w = self.config.geometry.logical_width.max(1) as f32;
         let h = self.config.geometry.logical_height.max(1) as f32;
-        let clamped_x = x.clamp(0.0, w);
-        let clamped_y = y.clamp(0.0, h);
+        let clamped_x = if x.is_finite() { x.clamp(0.0, w) } else { 0.0 };
+        let clamped_y = if y.is_finite() { y.clamp(0.0, h) } else { 0.0 };
         let event = TouchEvent {
             slot,
             phase,

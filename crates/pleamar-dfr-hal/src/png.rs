@@ -2,11 +2,14 @@
 //! used by the desktop preview simulator with zero external dependencies.
 
 use crate::{HalError, Result};
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const MAX_DEFLATE_BLOCK: usize = 65_535;
+static PNG_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Encodes an RGBA8888 buffer (`width * height * 4` bytes) into PNG bytes in memory.
 pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
@@ -28,7 +31,9 @@ pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> 
 
     // Build raw filtered scanlines (filter byte 0 = None per row).
     let row_bytes = width as usize * 4;
-    let raw_len = height as usize * (1 + row_bytes);
+    let raw_len = (height as usize)
+        .checked_mul(1 + row_bytes)
+        .ok_or_else(|| HalError::InvalidValue("PNG scanline buffer overflows usize".into()))?;
     let mut raw = Vec::with_capacity(raw_len);
     for row in rgba.chunks_exact(row_bytes) {
         raw.push(0);
@@ -53,16 +58,42 @@ pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> 
     Ok(out)
 }
 
-/// Encodes and writes an RGBA8888 framebuffer to a PNG file at `path`.
+/// Encodes and atomically writes an RGBA8888 framebuffer to a PNG file at `path`.
 pub fn write_rgba_png(path: &Path, rgba: &[u8], width: u32, height: u32) -> Result<()> {
     let bytes = encode_rgba_png(rgba, width, height)?;
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("snapshot.png");
+    let pid = std::process::id();
+    let (tmp_path, mut file) = loop {
+        let seq = PNG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{file_name}.tmp.{pid}.{seq}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => break (candidate, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    if let Err(err) = file.write_all(&bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.into());
     }
-    let mut file = std::fs::File::create(path)?;
-    file.write_all(&bytes)?;
+    drop(file);
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
     Ok(())
 }
 

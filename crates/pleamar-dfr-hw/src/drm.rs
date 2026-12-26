@@ -576,20 +576,24 @@ impl DisplayBackend for DrmDisplayBackend {
 
         if self.config.use_dirtyfb {
             let clip = match frame.dirty_rect {
-                Some([x, y, w, h]) if w > 0 && h > 0 => DrmClipRect {
+                Some([x, y, w, h]) if w > 0 && h > 0 => Some(DrmClipRect {
                     x1: x.min(pw) as u16,
                     y1: y.min(ph) as u16,
-                    x2: (x + w).min(pw) as u16,
-                    y2: (y + h).min(ph) as u16,
-                },
-                _ => DrmClipRect {
+                    x2: x.saturating_add(w).min(pw) as u16,
+                    y2: y.saturating_add(h).min(ph) as u16,
+                }),
+                Some(_) => None,
+                None => Some(DrmClipRect {
                     x1: 0,
                     y1: 0,
                     x2: pw as u16,
                     y2: ph as u16,
-                },
+                }),
             };
-            if let Err(e) = dirty_fb(raw_fd, fb_id, clip)
+            if let Some(clip) = clip
+                && clip.x1 < clip.x2
+                && clip.y1 < clip.y2
+                && let Err(e) = dirty_fb(raw_fd, fb_id, clip)
                 && e.is_recoverable_disconnect()
             {
                 self.active = None;
@@ -600,7 +604,7 @@ impl DisplayBackend for DrmDisplayBackend {
         if active.use_page_flip {
             match page_flip(raw_fd, active.mode_info.crtc_id, fb_id) {
                 Ok(()) => {
-                    wait_flip_complete(raw_fd);
+                    wait_flip_complete(raw_fd, fb_id);
                     active.front = back_idx;
                     return Ok(());
                 }
@@ -691,7 +695,13 @@ fn select_connector_and_crtc(fd: RawFd) -> Result<(u32, u32, DrmModeModeInfo)> {
         )
     }?;
 
-    for &conn_id in &connectors {
+    let active_crtcs = &crtcs[..(res.count_crtcs as usize).min(crtcs.len())];
+    let active_connectors = &connectors[..(res.count_connectors as usize).min(connectors.len())];
+
+    for &conn_id in active_connectors {
+        if conn_id == 0 {
+            continue;
+        }
         let mut conn = DrmModeGetConnector {
             connector_id: conn_id,
             ..Default::default()
@@ -724,15 +734,18 @@ fn select_connector_and_crtc(fd: RawFd) -> Result<(u32, u32, DrmModeModeInfo)> {
                 "DRM_IOCTL_MODE_GETCONNECTOR",
             )
         }?;
+        let active_modes = &modes[..(conn.count_modes as usize).min(modes.len())];
+        let active_encoders =
+            &conn_encoders[..(conn.count_encoders as usize).min(conn_encoders.len())];
 
-        let chosen_mode = modes
+        let chosen_mode = active_modes
             .iter()
             .copied()
             .find(|m| (m.ty & DRM_MODE_TYPE_PREFERRED) != 0)
-            .or_else(|| modes.first().copied())
+            .or_else(|| active_modes.first().copied())
             .ok_or_else(|| HwError::DeviceNotFound("connector reported no modes".into()))?;
 
-        let crtc_id = resolve_crtc(fd, conn.encoder_id, &conn_encoders, &crtcs)?;
+        let crtc_id = resolve_crtc(fd, conn.encoder_id, active_encoders, active_crtcs)?;
         return Ok((conn_id, crtc_id, chosen_mode));
     }
 
@@ -812,6 +825,29 @@ fn create_dumb_fb(fd: RawFd, width: u32, height: u32) -> Result<DumbBuffer> {
         )
     }?;
 
+    let min_pitch = (width as usize)
+        .checked_mul(4)
+        .ok_or_else(|| HwError::DeviceNotFound("DRM dumb buffer pitch overflow".into()))?;
+    let required_size = (create.pitch as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| HwError::DeviceNotFound("DRM dumb buffer size overflow".into()))?;
+    if (create.pitch as usize) < min_pitch || (create.size as usize) < required_size {
+        let mut destroy = DrmModeDestroyDumb {
+            handle: create.handle,
+        };
+        let _ = unsafe {
+            ioctl_retry(
+                fd,
+                iowr::<DrmModeDestroyDumb>(DRM_IOCTL_BASE, 0xB4),
+                &mut destroy,
+                "DRM_IOCTL_MODE_DESTROY_DUMB",
+            )
+        };
+        return Err(HwError::DeviceNotFound(
+            "DRM dumb buffer pitch/size smaller than requested dimensions".into(),
+        ));
+    }
+
     let mut fb_cmd = DrmModeFbCmd2 {
         width,
         height,
@@ -877,7 +913,7 @@ fn create_dumb_fb(fd: RawFd, width: u32, height: u32) -> Result<DumbBuffer> {
             map_cmd.offset as libc::off_t,
         )
     };
-    if ptr == libc::MAP_FAILED {
+    if ptr == libc::MAP_FAILED || ptr.is_null() {
         let err = HwError::last_os("mmap(dumb_buffer)");
         destroy_dumb_fb(
             fd,
@@ -996,7 +1032,7 @@ fn page_flip(fd: RawFd, crtc_id: u32, fb_id: u32) -> Result<()> {
     Ok(())
 }
 
-fn wait_flip_complete(fd: RawFd) {
+fn wait_flip_complete(fd: RawFd, expected_fb_id: u32) {
     let mut pfd = libc::pollfd {
         fd,
         events: libc::POLLIN,
@@ -1015,9 +1051,9 @@ fn wait_flip_complete(fd: RawFd) {
     while off + std::mem::size_of::<DrmEventVblank>() <= n {
         let ev =
             unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off).cast::<DrmEventVblank>()) };
-        if ev.ty == DRM_EVENT_FLIP_COMPLETE {
+        if ev.ty == DRM_EVENT_FLIP_COMPLETE && ev.user_data == u64::from(expected_fb_id) {
             break;
         }
-        off += (ev.length as usize).max(std::mem::size_of::<DrmEventVblank>());
+        off += (ev.length as usize).max(8);
     }
 }

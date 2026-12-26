@@ -6,8 +6,8 @@ use pleamar_dfr_hal::{
     render_default_test_strip, transform_frame_to_vec,
 };
 use pleamar_dfr_hw::{HardwareState, OledPowerConfig, RecoveryConfig, T2RecoveryConfig};
-use pleamar_dfr_ipc::{IpcClient, IpcDisplay, IpcTouch};
-use pleamar_dfrd::{DaemonConfig, DaemonEngine, FallbackStrip};
+use pleamar_dfr_ipc::{IpcClient, IpcDisplay, IpcKeys, IpcTouch};
+use pleamar_dfrd::{DaemonConfig, DaemonEngine, FallbackStrip, is_peer_uid_authorized_in};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -1158,8 +1158,9 @@ fn snapshot_request_captures_live_frame_without_disrupting_active_client() {
     )
     .unwrap();
     let mut disp = IpcDisplay(client.clone());
+    let frames_before_client = sim.lock().unwrap().frame_count();
     std::thread::scope(|s| {
-        let h = s.spawn(|| {
+        s.spawn(|| {
             disp.present_frame(FrameSlice {
                 width: pw,
                 height: ph,
@@ -1169,13 +1170,16 @@ fn snapshot_request_captures_live_frame_without_disrupting_active_client() {
             })
             .unwrap();
         });
-        while !h.is_finished() {
+        for _ in 0..50 {
             engine.step(t0 + Duration::from_millis(15));
+            if sim.lock().unwrap().frame_count() > frames_before_client {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(2));
         }
-        h.join().unwrap();
     });
     let frames_before_snap = sim.lock().unwrap().frame_count();
+    assert!(frames_before_snap > frames_before_client);
     let expected_rgba = sim.lock().unwrap().logical_rgba().to_vec();
 
     // 3. Snapshot returns active client frame without disconnecting or extra display presents.
@@ -1299,4 +1303,177 @@ fn fallback_strip_respects_pixel_shift_safe_insets_without_cropping() {
     assert_ne!(sim.lock().unwrap().logical_rgba(), fb_with_shift.as_slice());
 
     let _ = std::fs::remove_file(&sock);
+}
+
+#[test]
+fn held_keys_are_released_when_client_disconnects_or_is_preempted() {
+    let sock =
+        std::env::temp_dir().join(format!("pleamar-dfrd-heldkeys-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&sock);
+    let sim = Arc::new(Mutex::new(
+        SimulatorBackend::new(SimulatorConfig::default()).unwrap(),
+    ));
+    let mut engine = DaemonEngine::new(
+        DaemonConfig {
+            socket_path: sock.clone(),
+            adaptive_brightness: false,
+            poll_interval: Duration::from_millis(2),
+            touchbar_variant: Some(TouchbarVariant::T2NoEsc),
+            ..Default::default()
+        },
+        Box::new(SharedSim(sim.clone())),
+        Box::new(SharedSim(sim.clone())),
+        None,
+        Box::new(SharedSim(sim.clone())),
+    )
+    .unwrap();
+
+    let t0 = Instant::now();
+    let client_a = std::thread::scope(|s| {
+        let h = s.spawn(|| IpcClient::connect(&sock).unwrap());
+        while !h.is_finished() {
+            engine.step(t0);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        h.join().unwrap()
+    });
+    let mut keys_a = IpcKeys(client_a.clone());
+    keys_a.emit_key(KeyCode::Esc, KeyAction::Press).unwrap();
+    keys_a
+        .emit_key(KeyCode::VolumeUp, KeyAction::Press)
+        .unwrap();
+    for _ in 0..10 {
+        engine.step(t0);
+        if sim.lock().unwrap().key_log().len() >= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(sim.lock().unwrap().key_log().len(), 2);
+
+    // Client B preempts Client A -> held keys from Client A must be released automatically.
+    let client_b = std::thread::scope(|s| {
+        let h = s.spawn(|| IpcClient::connect(&sock).unwrap());
+        while !h.is_finished() {
+            engine.step(t0);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        h.join().unwrap()
+    });
+    let mut keys_b = IpcKeys(client_b.clone());
+    keys_b
+        .emit_key(KeyCode::Function(1), KeyAction::Press)
+        .unwrap();
+    for _ in 0..10 {
+        engine.step(t0);
+        if sim.lock().unwrap().key_log().len() >= 5 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    {
+        let log = sim.lock().unwrap();
+        let released: Vec<KeyCode> = log
+            .key_log()
+            .iter()
+            .filter(|e| e.action == KeyAction::Release)
+            .map(|e| e.key)
+            .collect();
+        assert!(released.contains(&KeyCode::Esc));
+        assert!(released.contains(&KeyCode::VolumeUp));
+    }
+
+    // Disconnecting Client B must release its held Function(1) key automatically.
+    drop(keys_b);
+    drop(client_b);
+    for _ in 0..15 {
+        engine.step(t0);
+        if sim
+            .lock()
+            .unwrap()
+            .key_log()
+            .iter()
+            .any(|e| e.key == KeyCode::Function(1) && e.action == KeyAction::Release)
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        sim.lock()
+            .unwrap()
+            .key_log()
+            .iter()
+            .any(|e| e.key == KeyCode::Function(1) && e.action == KeyAction::Release)
+    );
+
+    drop(keys_a);
+    drop(client_a);
+    let _ = std::fs::remove_file(&sock);
+}
+
+#[test]
+fn peer_uid_authorization_enforces_root_seat_and_non_systemd_rules() {
+    let root = std::env::temp_dir().join(format!("pleamar-dfrd-auth-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let seat0 = root.join("seats/seat0");
+    let sessions = root.join("sessions");
+    std::fs::create_dir_all(seat0.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&sessions).unwrap();
+
+    // Non-systemd mode (no seat0 file): allows root, same UID >= 1000, rejects <1000/nobody and cross-UID hijack.
+    assert!(is_peer_uid_authorized_in(
+        0, 0, None, None, &seat0, &sessions
+    ));
+    assert!(is_peer_uid_authorized_in(
+        1000, 0, None, None, &seat0, &sessions
+    ));
+    assert!(!is_peer_uid_authorized_in(
+        33, 0, None, None, &seat0, &sessions
+    ));
+    assert!(!is_peer_uid_authorized_in(
+        65534, 0, None, None, &seat0, &sessions
+    ));
+    assert!(!is_peer_uid_authorized_in(
+        1001,
+        0,
+        None,
+        Some(1000),
+        &seat0,
+        &sessions
+    ));
+
+    // Systemd seat0 mode: only root, SUDO_UID, or active seat0 session UID is authorized.
+    std::fs::write(&seat0, "ACTIVE=c2\nACTIVE_UID=1000\n").unwrap();
+    std::fs::write(sessions.join("c2"), "UID=1000\nSEAT=seat0\nSTATE=active\n").unwrap();
+    assert!(is_peer_uid_authorized_in(
+        0, 0, None, None, &seat0, &sessions
+    ));
+    assert!(is_peer_uid_authorized_in(
+        1000, 0, None, None, &seat0, &sessions
+    ));
+    assert!(!is_peer_uid_authorized_in(
+        1001, 0, None, None, &seat0, &sessions
+    ));
+    assert!(!is_peer_uid_authorized_in(
+        65534, 0, None, None, &seat0, &sessions
+    ));
+    assert!(is_peer_uid_authorized_in(
+        1002,
+        0,
+        Some(1002),
+        None,
+        &seat0,
+        &sessions
+    ));
+
+    // Unprivileged daemon (e.g. --simulator) only accepts its own EUID or root.
+    assert!(is_peer_uid_authorized_in(
+        1000, 1000, None, None, &seat0, &sessions
+    ));
+    assert!(!is_peer_uid_authorized_in(
+        1001, 1000, None, None, &seat0, &sessions
+    ));
+
+    let _ = std::fs::remove_dir_all(&root);
 }

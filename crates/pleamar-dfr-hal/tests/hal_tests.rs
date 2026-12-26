@@ -485,3 +485,42 @@ fn pixel_shift_safe_area_adapts_to_enabled_disabled_and_bounds() {
         }
     );
 }
+
+#[test]
+fn y_only_pixel_shift_schedule_and_nan_touch_guards() {
+    let t0 = Instant::now();
+    let mgr = PixelShiftManager::new(
+        PixelShiftConfig {
+            enabled: true,
+            max_shift_x: 0,
+            max_shift_y: 2,
+            step_interval: Duration::from_secs(60),
+        },
+        t0,
+    );
+    let sched = mgr.schedule();
+    assert_eq!(sched[0], (0, 0));
+    for win in sched.windows(2) {
+        let manhattan = (win[0].0 - win[1].0).abs() + (win[0].1 - win[1].1).abs();
+        assert_eq!(manhattan, 1);
+    }
+    let wrap_dist =
+        (sched.last().unwrap().0 - sched[0].0).abs() + (sched.last().unwrap().1 - sched[0].1).abs();
+    assert_eq!(wrap_dist, 1);
+
+    let (nx, ny) = map_physical_to_logical_norm(f32::NAN, f32::INFINITY, Orientation::Deg90);
+    assert!(nx.is_finite() && ny.is_finite());
+
+    let ev = pleamar_dfr_hal::TouchEvent::from_normalized(
+        0,
+        TouchPhase::Down,
+        f32::NAN,
+        f32::NEG_INFINITY,
+        DisplayGeometry::macbook_intel_2170x60(),
+        0,
+    );
+    assert!(ev.x.is_finite() && ev.y.is_finite() && ev.norm_x.is_finite() && ev.norm_y.is_finite());
+
+    let (cx, cy) = mgr.compensate_touch(f32::NAN, f32::NAN, 2170, 60);
+    assert!(cx.is_finite() && cy.is_finite());
+}

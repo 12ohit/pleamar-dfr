@@ -93,6 +93,40 @@ fn protocol_rejects_oversized_or_truncated_frames() {
 
     let eof = DaemonMessage::read_from(&mut Cursor::new(&[])).unwrap_err();
     assert_eq!(eof, IpcError::Disconnected);
+
+    // Reject trailing bytes on Ping (tag 5).
+    assert!(matches!(
+        ClientMessage::decode(5, &[0x01]),
+        Err(IpcError::Protocol(_))
+    ));
+
+    // Reject mismatched SubmitFrame byte length (claims 2x2=16 bytes, sends 4 bytes).
+    let mut bad_frame = Vec::new();
+    bad_frame.extend_from_slice(&2u32.to_le_bytes());
+    bad_frame.extend_from_slice(&2u32.to_le_bytes());
+    bad_frame.push(0); // Rgba8888
+    bad_frame.push(0); // no dirty_rect
+    bad_frame.extend_from_slice(&4u32.to_le_bytes());
+    bad_frame.extend_from_slice(&[0u8; 4]);
+    assert!(matches!(
+        ClientMessage::decode(1, &bad_frame),
+        Err(IpcError::Protocol(_))
+    ));
+
+    // Reject out-of-range Function key index (e.g. 0 or 257).
+    let mut bad_key = vec![1u8]; // Function tag
+    bad_key.extend_from_slice(&257u16.to_le_bytes());
+    bad_key.push(2); // Tap
+    assert!(matches!(
+        ClientMessage::decode(2, &bad_key),
+        Err(IpcError::Protocol(_))
+    ));
+
+    // Reject non-finite SetBrightness.
+    assert!(matches!(
+        ClientMessage::decode(3, &f32::NAN.to_le_bytes()),
+        Err(IpcError::Protocol(_))
+    ));
 }
 
 #[test]
