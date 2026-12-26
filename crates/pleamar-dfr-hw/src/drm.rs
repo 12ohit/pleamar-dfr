@@ -604,7 +604,7 @@ impl DisplayBackend for DrmDisplayBackend {
         if active.use_page_flip {
             match page_flip(raw_fd, active.mode_info.crtc_id, fb_id) {
                 Ok(()) => {
-                    wait_flip_complete(raw_fd, fb_id);
+                    wait_flip_complete(raw_fd, fb_id, 100);
                     active.front = back_idx;
                     return Ok(());
                 }
@@ -613,6 +613,37 @@ impl DisplayBackend for DrmDisplayBackend {
                     ..
                 }) => {
                     active.use_page_flip = false;
+                }
+                Err(HwError::Os {
+                    errno: libc::EBUSY, ..
+                }) => {
+                    // A prior page flip may still be in flight after timeout; drain briefly and
+                    // retry once before falling back to synchronous SETCRTC for this frame.
+                    wait_flip_complete(raw_fd, 0, 25);
+                    if page_flip(raw_fd, active.mode_info.crtc_id, fb_id).is_ok() {
+                        wait_flip_complete(raw_fd, fb_id, 100);
+                        active.front = back_idx;
+                        return Ok(());
+                    }
+                }
+                Err(HwError::Os {
+                    errno: libc::EACCES | libc::EPERM,
+                    ..
+                }) => {
+                    if unsafe {
+                        ioctl_noarg(raw_fd, io(DRM_IOCTL_BASE, 0x1e), "DRM_IOCTL_SET_MASTER")
+                    }
+                    .is_ok()
+                        && page_flip(raw_fd, active.mode_info.crtc_id, fb_id).is_ok()
+                    {
+                        wait_flip_complete(raw_fd, fb_id, 100);
+                        active.front = back_idx;
+                        return Ok(());
+                    }
+                    self.active = None;
+                    return Err(HalError::Disconnected(
+                        "DRM master lost during page_flip".into(),
+                    ));
                 }
                 Err(e) => {
                     if e.is_recoverable_disconnect() {
@@ -630,6 +661,32 @@ impl DisplayBackend for DrmDisplayBackend {
             active.mode_info.connector_id,
             active.raw_mode,
         ) {
+            if matches!(
+                e,
+                HwError::Os {
+                    errno: libc::EACCES | libc::EPERM,
+                    ..
+                }
+            ) {
+                if unsafe { ioctl_noarg(raw_fd, io(DRM_IOCTL_BASE, 0x1e), "DRM_IOCTL_SET_MASTER") }
+                    .is_ok()
+                    && set_crtc(
+                        raw_fd,
+                        active.mode_info.crtc_id,
+                        fb_id,
+                        active.mode_info.connector_id,
+                        active.raw_mode,
+                    )
+                    .is_ok()
+                {
+                    active.front = back_idx;
+                    return Ok(());
+                }
+                self.active = None;
+                return Err(HalError::Disconnected(
+                    "DRM master lost during set_crtc".into(),
+                ));
+            }
             if e.is_recoverable_disconnect() {
                 self.active = None;
             }
@@ -1032,28 +1089,45 @@ fn page_flip(fd: RawFd, crtc_id: u32, fb_id: u32) -> Result<()> {
     Ok(())
 }
 
-fn wait_flip_complete(fd: RawFd, expected_fb_id: u32) {
-    let mut pfd = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let rc = unsafe { libc::poll(&mut pfd, 1, 100) };
-    if rc <= 0 || (pfd.revents & libc::POLLIN) == 0 {
-        return;
-    }
+fn wait_flip_complete(fd: RawFd, expected_fb_id: u32, timeout_ms: u64) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
     let mut buf = [0u8; 256];
     let mut file = std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
-    let Ok(n) = std::io::Read::read(&mut *file, &mut buf) else {
-        return;
-    };
-    let mut off = 0usize;
-    while off + std::mem::size_of::<DrmEventVblank>() <= n {
-        let ev =
-            unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off).cast::<DrmEventVblank>()) };
-        if ev.ty == DRM_EVENT_FLIP_COMPLETE && ev.user_data == u64::from(expected_fb_id) {
-            break;
+
+    loop {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return;
         }
-        off += (ev.length as usize).max(8);
+        let rem_ms = deadline
+            .saturating_duration_since(now)
+            .as_millis()
+            .min(i32::MAX as u128) as i32;
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd, 1, rem_ms.max(1)) };
+        if rc <= 0 || (pfd.revents & libc::POLLIN) == 0 {
+            return;
+        }
+        let Ok(n) = std::io::Read::read(&mut *file, &mut buf) else {
+            return;
+        };
+        if n == 0 {
+            return;
+        }
+        let mut off = 0usize;
+        while off + std::mem::size_of::<DrmEventVblank>() <= n {
+            let ev =
+                unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off).cast::<DrmEventVblank>()) };
+            if ev.ty == DRM_EVENT_FLIP_COMPLETE
+                && (expected_fb_id == 0 || ev.user_data == u64::from(expected_fb_id))
+            {
+                return;
+            }
+            off += (ev.length as usize).max(8);
+        }
     }
 }

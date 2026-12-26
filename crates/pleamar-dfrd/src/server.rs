@@ -3,6 +3,7 @@
 //! renders the fallback strip when disconnected, and enforces OLED burn-in protection.
 
 use crate::fallback::FallbackStrip;
+use crate::sleep::{SystemPowerEvent, read_acpi_lid_closed_in};
 use pleamar_dfr_hal::{
     BacklightBackend, DisplayBackend, DisplayGeometry, FrameSlice, HalError, KeyAction, KeyCode,
     KeyEmitter, Orientation, PixelFormat, PixelShiftConfig, PixelShiftManager, TouchEvent,
@@ -18,7 +19,7 @@ use pleamar_dfr_hw::{
 };
 use pleamar_dfr_ipc::IpcError;
 use pleamar_dfr_ipc::protocol::{ClientMessage, DaemonMessage, FrameAccumulator, PROTOCOL_VERSION};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -61,6 +62,12 @@ pub struct DaemonConfig {
     pub t2_recovery: Option<T2RecoveryConfig>,
     /// Override Touch Bar hardware variant (`None` = auto-detect from DMI/DT/DRM/geometry).
     pub touchbar_variant: Option<TouchbarVariant>,
+    /// Optional ACPI lid directory (e.g. `/proc/acpi/button/lid`) polled when logind D-Bus is absent.
+    pub acpi_lid_root: Option<PathBuf>,
+    /// Path to `systemd-logind` `seat0` state file for active-session authorization.
+    pub seat0_path: PathBuf,
+    /// Path to `systemd-logind` sessions directory.
+    pub sessions_dir: PathBuf,
     /// Log touch events received from HAL and forwarded to clients / fallback.
     pub debug_touch: bool,
 }
@@ -83,12 +90,40 @@ impl Default for DaemonConfig {
             recovery: RecoveryConfig::default(),
             t2_recovery: None,
             touchbar_variant: None,
+            acpi_lid_root: None,
+            seat0_path: PathBuf::from("/run/systemd/seats/seat0"),
+            sessions_dir: PathBuf::from("/run/systemd/sessions"),
             debug_touch: false,
         }
     }
 }
 
 const MAX_CLIENTS: usize = 8;
+
+struct NoopBacklight {
+    blanked: bool,
+    brightness: f32,
+}
+
+impl BacklightBackend for NoopBacklight {
+    fn brightness(&self) -> pleamar_dfr_hal::Result<f32> {
+        Ok(self.brightness)
+    }
+
+    fn set_brightness(&mut self, level: f32) -> pleamar_dfr_hal::Result<()> {
+        self.brightness = level;
+        Ok(())
+    }
+
+    fn is_blanked(&self) -> pleamar_dfr_hal::Result<bool> {
+        Ok(self.blanked)
+    }
+
+    fn set_blanked(&mut self, blanked: bool) -> pleamar_dfr_hal::Result<()> {
+        self.blanked = blanked;
+        Ok(())
+    }
+}
 
 /// Core hardware bridge orchestrator running inside `pleamar-dfrd`.
 pub struct DaemonEngine {
@@ -111,7 +146,11 @@ pub struct DaemonEngine {
     oled_power: OledPowerManager,
     recovery: RecoverySupervisor,
     sleep_rx: Option<mpsc::Receiver<bool>>,
+    power_rx: Option<mpsc::Receiver<SystemPowerEvent>>,
+    lid_closed: bool,
+    software_blanked: bool,
     cached_phys_frame: Option<Arc<Vec<u8>>>,
+    black_phys_scratch: Vec<u8>,
     shifted_scratch: Vec<u8>,
     fallback_phys_scratch: Vec<u8>,
     touch_buf: Vec<TouchEvent>,
@@ -120,6 +159,8 @@ pub struct DaemonEngine {
     last_keyboard_rescan: Instant,
     last_adaptive_check: Instant,
     last_backlight_reopen: Instant,
+    last_seat_check: Instant,
+    last_lid_check: Instant,
     last_primary_level: Option<f32>,
     force_usb_cycle_next: bool,
 }
@@ -127,6 +168,8 @@ pub struct DaemonEngine {
 struct ClientConn {
     id: u64,
     peer_uid: u32,
+    promoted: bool,
+    seat_authorized: bool,
     stream: UnixStream,
     rx_acc: FrameAccumulator,
     pending_rx: VecDeque<ClientMessage>,
@@ -134,6 +177,7 @@ struct ClientConn {
     last_phys_frame: Option<Arc<Vec<u8>>>,
     last_dirty_rect: Option<[u32; 4]>,
     held_keys: HashSet<KeyCode>,
+    active_touches: HashMap<u32, TouchEvent>,
 }
 
 impl DaemonConfig {
@@ -233,6 +277,7 @@ impl DaemonEngine {
         };
         let base_user_config = config.to_user_config();
         let (inset_x, inset_y) = config.pixel_shift.safe_insets();
+        let black_phys_scratch = make_black_buffer(phys_len);
         let mut engine = Self {
             touchbar_variant,
             variant_source,
@@ -247,6 +292,9 @@ impl DaemonEngine {
             oled_power: OledPowerManager::new(config.oled_power.clone(), now),
             recovery,
             sleep_rx: None,
+            power_rx: None,
+            lid_closed: false,
+            software_blanked: false,
             config,
             base_user_config,
             geometry,
@@ -260,6 +308,7 @@ impl DaemonEngine {
             active_client_id: None,
             manual_brightness_override: false,
             cached_phys_frame: None,
+            black_phys_scratch,
             shifted_scratch: vec![0u8; phys_len],
             fallback_phys_scratch: vec![0u8; phys_len],
             touch_buf: Vec::with_capacity(16),
@@ -268,6 +317,8 @@ impl DaemonEngine {
             last_keyboard_rescan: now,
             last_adaptive_check: now,
             last_backlight_reopen: now,
+            last_seat_check: now,
+            last_lid_check: now,
             last_primary_level: None,
             force_usb_cycle_next: false,
         };
@@ -288,21 +339,61 @@ impl DaemonEngine {
         self.sleep_rx = Some(rx);
     }
 
+    /// Attaches a receiver of [`SystemPowerEvent`]s (`PrepareForSleep` with sleep-inhibitor
+    /// ack + `LidClosed` updates).
+    pub fn set_power_receiver(&mut self, rx: mpsc::Receiver<SystemPowerEvent>) {
+        self.power_rx = Some(rx);
+    }
+
+    /// Returns whether the laptop lid is currently reported closed.
+    #[must_use]
+    pub fn is_lid_closed(&self) -> bool {
+        self.lid_closed
+    }
+
     /// Returns the current [`HardwareState`] tracked by the recovery supervisor.
     #[must_use]
     pub fn hardware_state(&self) -> HardwareState {
         self.recovery.state()
     }
 
+    /// Handles a laptop lid close (`closed = true`) or open (`closed = false`) transition.
+    pub fn set_lid_closed(&mut self, closed: bool, now: Instant) {
+        if self.lid_closed == closed {
+            return;
+        }
+        self.lid_closed = closed;
+        if closed {
+            println!("pleamar-dfrd · lid closed: blanking Touch Bar OLED");
+            self.cancel_all_client_touches();
+            self.release_all_client_keys();
+            self.suppressed_touch_slots.clear();
+            self.force_oled_blank(now);
+        } else {
+            println!("pleamar-dfrd · lid opened: waking Touch Bar OLED");
+            if self.recovery.state() == HardwareState::Healthy {
+                self.sync_backlight_after_attach(now);
+                self.re_present_cached(now);
+            }
+        }
+    }
+
     /// Handles a system sleep (`sleeping = true`) or resume (`sleeping = false`) transition.
     pub fn on_prepare_for_sleep(&mut self, sleeping: bool, now: Instant) {
         if sleeping {
-            println!("pleamar-dfrd · PrepareForSleep(true): releasing Touch Bar handles");
+            println!(
+                "pleamar-dfrd · PrepareForSleep(true): blanking OLED and releasing Touch Bar handles"
+            );
+            self.cancel_all_client_touches();
             self.release_all_client_keys();
+            self.force_oled_blank(now);
             self.recovery.on_prepare_for_sleep(true, now);
             self.suppressed_touch_slots.clear();
             let _ = self.display.release_device();
             let _ = self.touch.release_device();
+            if let Some(bl) = self.backlight.as_deref_mut() {
+                let _ = bl.release_device();
+            }
         } else {
             println!("pleamar-dfrd · PrepareForSleep(false): recovering Touch Bar handles");
             self.force_usb_cycle_next = false;
@@ -359,11 +450,13 @@ impl DaemonEngine {
     /// Executes a single non-blocking poll/dispatch tick (ideal for deterministic tests).
     pub fn step(&mut self, now: Instant) {
         self.poll_sleep_events(now);
+        self.poll_acpi_lid(now);
         self.accept_clients();
         if self.recovery.poll_recovery(now) == RecoveryAction::ReacquireNow {
             self.attempt_recovery(now);
         }
         self.poll_client_messages(now);
+        self.poll_seat_authorization(now);
 
         if self.recovery.state() != HardwareState::Healthy {
             return;
@@ -376,27 +469,58 @@ impl DaemonEngine {
         }
 
         self.poll_dormant_backlight(now);
-        self.poll_adaptive_brightness(now);
+        if !self.lid_closed {
+            self.poll_adaptive_brightness(now);
 
-        if self.pixel_shift.tick(now).is_some() {
-            self.re_present_cached(now);
-        }
-        if let Some(bl) = self.backlight.as_deref_mut()
-            && bl.is_active()
-        {
-            let _ = self.oled_power.tick(now, bl);
+            if self.pixel_shift.tick(now).is_some() && !self.is_effectively_blanked() {
+                self.re_present_cached(now);
+            }
+            self.tick_oled_power(now);
         }
     }
 
     fn poll_sleep_events(&mut self, now: Instant) {
-        let mut transitions = Vec::new();
+        let mut legacy = Vec::new();
         if let Some(rx) = self.sleep_rx.as_ref() {
             while let Ok(sleeping) = rx.try_recv() {
-                transitions.push(sleeping);
+                legacy.push(sleeping);
             }
         }
-        for sleeping in transitions {
+        for sleeping in legacy {
             self.on_prepare_for_sleep(sleeping, now);
+        }
+
+        let mut power_events = Vec::new();
+        if let Some(rx) = self.power_rx.as_ref() {
+            while let Ok(ev) = rx.try_recv() {
+                power_events.push(ev);
+            }
+        }
+        for ev in power_events {
+            match ev {
+                SystemPowerEvent::PrepareForSleep { sleeping, ack } => {
+                    self.on_prepare_for_sleep(sleeping, now);
+                    if let Some(tx) = ack {
+                        let _ = tx.send(());
+                    }
+                }
+                SystemPowerEvent::LidClosed(closed) => {
+                    self.set_lid_closed(closed, now);
+                }
+            }
+        }
+    }
+
+    fn poll_acpi_lid(&mut self, now: Instant) {
+        let Some(lid_root) = self.config.acpi_lid_root.as_deref() else {
+            return;
+        };
+        if now.saturating_duration_since(self.last_lid_check) < Duration::from_millis(500) {
+            return;
+        }
+        self.last_lid_check = now;
+        if let Some(closed) = read_acpi_lid_closed_in(lid_root) {
+            self.set_lid_closed(closed, now);
         }
     }
 
@@ -417,12 +541,16 @@ impl DaemonEngine {
     }
 
     fn handle_hardware_disconnect(&mut self, now: Instant) {
+        self.cancel_all_client_touches();
         self.release_all_client_keys();
         let err = HalError::Disconnected("Touch Bar device disconnected".into());
         let action = self.recovery.on_hal_error(&err, now);
         self.suppressed_touch_slots.clear();
         let _ = self.display.release_device();
         let _ = self.touch.release_device();
+        if let Some(bl) = self.backlight.as_deref_mut() {
+            let _ = bl.release_device();
+        }
         if action == RecoveryAction::ReacquireNow {
             self.attempt_recovery(now);
         }
@@ -432,6 +560,21 @@ impl DaemonEngine {
         if let Some(t2_cfg) = self.config.t2_recovery.as_ref()
             && (!self.display.is_active() || !self.touch.is_active())
         {
+            // Never cycle USB configuration (0 -> 2) while DRM or backlight handles remain open,
+            // as doing so tears down appletbdrm underneath active dumb-buffer mmaps.
+            if self.force_usb_cycle_next {
+                if self.display.is_active() {
+                    let _ = self.display.release_device();
+                }
+                if self.touch.is_active() {
+                    let _ = self.touch.release_device();
+                }
+                if let Some(bl) = self.backlight.as_deref_mut()
+                    && bl.is_active()
+                {
+                    let _ = bl.release_device();
+                }
+            }
             match recover_t2_touchbar(t2_cfg, self.force_usb_cycle_next) {
                 Ok(T2RecoveryOutcome::Recovered {
                     device_name,
@@ -464,10 +607,12 @@ impl DaemonEngine {
         if geom_changed {
             self.geometry = new_geom;
             let phys_len = new_geom.physical_byte_len();
+            self.black_phys_scratch = make_black_buffer(phys_len);
             self.shifted_scratch.resize(phys_len, 0);
             self.fallback_phys_scratch.resize(phys_len, 0);
             self.touch.set_display_geometry(new_geom);
             self.cached_phys_frame = None;
+            self.cancel_all_client_touches();
             self.release_all_client_keys();
             self.clients.clear();
             self.active_client_id = None;
@@ -493,6 +638,7 @@ impl DaemonEngine {
         let variant_changed = new_variant != self.touchbar_variant;
         if variant_changed {
             self.touchbar_variant = new_variant;
+            self.cancel_all_client_touches();
             self.release_all_client_keys();
             self.clients.clear();
             self.active_client_id = None;
@@ -516,6 +662,7 @@ impl DaemonEngine {
 
         if let Some(bl) = self.backlight.as_deref_mut() {
             let _ = bl.reopen();
+            self.last_backlight_reopen = now;
         }
         if self.config.auto_discover_primary_backlight
             && self.config.primary_backlight_dir.is_none()
@@ -527,17 +674,22 @@ impl DaemonEngine {
             for (path, name) in kbd.rescan() {
                 println!("pleamar-dfrd · input {} ({:?})", path.display(), name);
             }
+            let _ = kbd.sync_fn_from_kernel();
             let held = kbd.is_fn_held();
             self.broadcast_fn_state(held, now);
         }
 
         self.recovery.mark_recovered();
         self.force_usb_cycle_next = false;
-        self.sync_backlight_after_attach(now);
-        if self.cached_phys_frame.is_some() {
-            self.re_present_cached(now);
+        if self.lid_closed {
+            self.force_oled_blank(now);
         } else {
-            self.render_fallback(now);
+            self.sync_backlight_after_attach(now);
+            if self.cached_phys_frame.is_some() {
+                self.re_present_cached(now);
+            } else {
+                self.render_fallback(now);
+            }
         }
         println!(
             "pleamar-dfrd · Touch Bar hardware active ({}x{}, {}°)",
@@ -548,17 +700,34 @@ impl DaemonEngine {
     }
 
     fn sync_backlight_after_attach(&mut self, now: Instant) {
+        self.software_blanked = false;
+        let adaptive_scaled = if self.config.adaptive_brightness {
+            self.last_primary_level = None;
+            self.compute_adaptive_brightness()
+        } else {
+            None
+        };
         if let Some(bl) = self.backlight.as_deref_mut()
             && bl.is_active()
         {
+            // Ensure hardware left blanked by a prior daemon instance is unblanked,
+            // reset idle activity before updating config so `update_config` does not
+            // flicker back to Blanked, and fold adaptive brightness in to avoid a 100% flash.
             let _ = bl.set_blanked(false);
-            let _ = self
-                .oled_power
-                .update_config(self.config.oled_power.clone(), false, now, bl);
             let _ = self.oled_power.note_activity(now, bl);
-            let _ = bl.set_brightness(self.config.oled_power.active_brightness);
+            let mut target_cfg = self.config.oled_power.clone();
+            if let Some(scaled) = adaptive_scaled {
+                target_cfg.active_brightness = scaled;
+            }
+            let _ = self.oled_power.update_config(target_cfg, false, now, bl);
+        } else {
+            let mut noop = NoopBacklight {
+                blanked: self.oled_power.state() == OledPowerState::Blanked,
+                brightness: self.config.oled_power.active_brightness,
+            };
+            let _ = self.oled_power.note_activity(now, &mut noop);
         }
-        self.refresh_adaptive_brightness(now);
+        self.last_adaptive_check = now;
     }
 
     fn poll_keyboard(&mut self, now: Instant) {
@@ -570,23 +739,32 @@ impl DaemonEngine {
             || (kbd.needs_rescan()
                 && now.saturating_duration_since(self.last_keyboard_rescan)
                     >= Duration::from_millis(250));
+        let mut rescan_fn_changed = false;
         if rescan_due {
             self.last_keyboard_rescan = now;
+            let prev_fn = kbd.is_fn_held();
             for (path, name) in kbd.rescan() {
                 println!("pleamar-dfrd · keyboard {} ({:?})", path.display(), name);
             }
+            rescan_fn_changed = kbd.is_fn_held() != prev_fn;
         }
         let activity = kbd.poll();
+        let held_after = kbd.is_fn_held();
         let should_wake = (self.config.wake_on_keyboard && activity.any_key_activity)
             || (self.config.wake_on_pointer && activity.any_pointer_activity);
-        if should_wake && let Some(bl) = self.backlight.as_deref_mut() {
-            let _ = self.oled_power.note_activity(now, bl);
+        if should_wake && !self.lid_closed {
+            self.wake_oled_on_activity(now);
         }
         if let Some(held) = activity.fn_state_changed {
             if self.config.debug_touch {
                 eprintln!("pleamar-dfrd · fn_held={held}");
             }
             self.broadcast_fn_state(held, now);
+        } else if rescan_fn_changed {
+            if self.config.debug_touch {
+                eprintln!("pleamar-dfrd · fn_held={held_after} (resync)");
+            }
+            self.broadcast_fn_state(held_after, now);
         }
     }
 
@@ -594,7 +772,7 @@ impl DaemonEngine {
         if self.clients.is_empty() {
             return;
         }
-        let last_idx = self.clients.len() - 1;
+        let prev_active_idx = self.active_client_idx();
         let mut failed = Vec::with_capacity(self.clients.len());
         for conn in &mut self.clients {
             failed.push(
@@ -606,7 +784,7 @@ impl DaemonEngine {
         if !failed.iter().any(|&f| f) {
             return;
         }
-        let active_dropped = failed[last_idx];
+        let active_dropped = prev_active_idx.is_some_and(|i| failed[i]);
         let mut released_keys = Vec::new();
         let mut idx = 0usize;
         self.clients.retain_mut(|conn| {
@@ -625,15 +803,6 @@ impl DaemonEngine {
         }
     }
 
-    fn refresh_adaptive_brightness(&mut self, now: Instant) {
-        if !self.config.adaptive_brightness {
-            return;
-        }
-        self.last_primary_level = None;
-        self.last_adaptive_check = now;
-        self.apply_adaptive_brightness_now();
-    }
-
     fn poll_adaptive_brightness(&mut self, now: Instant) {
         if !self.config.adaptive_brightness {
             return;
@@ -645,24 +814,20 @@ impl DaemonEngine {
         self.apply_adaptive_brightness_now();
     }
 
-    fn apply_adaptive_brightness_now(&mut self) {
+    fn compute_adaptive_brightness(&mut self) -> Option<f32> {
         if self.config.primary_backlight_dir.is_none()
             && self.config.auto_discover_primary_backlight
         {
             self.config.primary_backlight_dir =
                 discover_primary_backlight_dir(&BacklightConfig::default());
         }
-        let Some(dir) = self.config.primary_backlight_dir.as_deref() else {
-            return;
-        };
-        let Some(primary) = read_backlight_level(dir) else {
-            return;
-        };
+        let dir = self.config.primary_backlight_dir.as_deref()?;
+        let primary = read_backlight_level(dir)?;
         if self
             .last_primary_level
             .is_some_and(|prev| (prev - primary).abs() < 0.02)
         {
-            return;
+            return None;
         }
         self.last_primary_level = Some(primary);
         let ceiling = self.config.oled_power.active_brightness.clamp(0.05, 1.0);
@@ -683,7 +848,16 @@ impl DaemonEngine {
         } else {
             (floor + (ceiling - floor) * primary).clamp(floor, ceiling)
         };
-        if let Some(bl) = self.backlight.as_deref_mut() {
+        Some(scaled)
+    }
+
+    fn apply_adaptive_brightness_now(&mut self) {
+        let Some(scaled) = self.compute_adaptive_brightness() else {
+            return;
+        };
+        if let Some(bl) = self.backlight.as_deref_mut()
+            && bl.is_active()
+        {
             let _ = self.oled_power.set_active_brightness(scaled, bl);
         }
     }
@@ -697,11 +871,19 @@ impl DaemonEngine {
                         continue;
                     };
                     let active_owner = self
-                        .clients
-                        .last()
-                        .map(|c| c.peer_uid)
+                        .active_client_idx()
+                        .map(|i| self.clients[i].peer_uid)
                         .filter(|&uid| uid != 0);
-                    if !is_peer_uid_authorized(peer_uid, active_owner) {
+                    if !is_peer_uid_authorized_in(
+                        peer_uid,
+                        unsafe { libc::geteuid() },
+                        std::env::var("SUDO_UID")
+                            .ok()
+                            .and_then(|s| s.trim().parse::<u32>().ok()),
+                        active_owner,
+                        &self.config.seat0_path,
+                        &self.config.sessions_dir,
+                    ) {
                         eprintln!(
                             "pleamar-dfrd: rejecting unauthorized IPC client from uid {peer_uid}"
                         );
@@ -741,6 +923,8 @@ impl DaemonEngine {
                     self.clients.push(ClientConn {
                         id,
                         peer_uid,
+                        promoted: false,
+                        seat_authorized: true,
                         stream,
                         rx_acc: FrameAccumulator::new(),
                         pending_rx: VecDeque::new(),
@@ -748,6 +932,7 @@ impl DaemonEngine {
                         last_phys_frame: None,
                         last_dirty_rect: None,
                         held_keys: HashSet::new(),
+                        active_touches: HashMap::new(),
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -769,19 +954,21 @@ impl DaemonEngine {
             return;
         }
 
-        let was_blanked = self.oled_power.state() == OledPowerState::Blanked;
-        if let Some(bl) = self.backlight.as_deref_mut()
-            && bl.is_active()
-        {
-            let _ = self.oled_power.note_activity(now, bl);
+        if self.lid_closed {
+            self.touch_buf.clear();
+            return;
         }
+
+        let was_blanked = self.is_effectively_blanked();
+        self.wake_oled_on_activity(now);
 
         let mut fallback_dirty = false;
         let mut active_dropped = false;
         let lw = self.geometry.logical_width;
         let lh = self.geometry.logical_height;
+        let mut events = std::mem::take(&mut self.touch_buf);
 
-        for mut ev in self.touch_buf.drain(..) {
+        for mut ev in events.drain(..) {
             let suppress = match ev.phase {
                 TouchPhase::Down => {
                     if was_blanked && self.config.suppress_wake_touch {
@@ -811,6 +998,7 @@ impl DaemonEngine {
             ev.norm_x = (cx / lw.max(1) as f32).clamp(0.0, 1.0);
             ev.norm_y = (cy / lh.max(1) as f32).clamp(0.0, 1.0);
 
+            let active_idx = self.active_client_idx();
             if self.config.debug_touch {
                 eprintln!(
                     "pleamar-dfrd · touch slot={} {:?} xy=({:.1},{:.1}) norm=({:.3},{:.3}) client={}",
@@ -820,22 +1008,31 @@ impl DaemonEngine {
                     ev.y,
                     ev.norm_x,
                     ev.norm_y,
-                    !self.clients.is_empty()
+                    active_idx.is_some()
                 );
             }
 
-            if let Some(conn) = self.clients.last_mut() {
+            if let Some(idx) = active_idx {
+                let conn = &mut self.clients[idx];
                 let mut drop_client = false;
                 if let Err(err) = DaemonMessage::Touch(ev).write_to(&mut conn.stream)
                     && matches!(err, IpcError::Disconnected | IpcError::Io(_))
                 {
                     drop_client = true;
+                } else {
+                    match ev.phase {
+                        TouchPhase::Down | TouchPhase::Move => {
+                            conn.active_touches.insert(ev.slot, ev);
+                        }
+                        TouchPhase::Up | TouchPhase::Cancel => {
+                            conn.active_touches.remove(&ev.slot);
+                        }
+                    }
                 }
                 if drop_client {
-                    if let Some(removed) = self.clients.pop() {
-                        for key in removed.held_keys {
-                            let _ = self.keys.emit_key(key, KeyAction::Release);
-                        }
+                    let removed = self.clients.remove(idx);
+                    for key in removed.held_keys {
+                        let _ = self.keys.emit_key(key, KeyAction::Release);
                     }
                     active_dropped = true;
                 }
@@ -848,23 +1045,21 @@ impl DaemonEngine {
 
         if active_dropped {
             self.sync_after_active_client_change(now);
-        } else if self.clients.is_empty() && fallback_dirty {
+        } else if self.active_client_idx().is_none() && fallback_dirty {
             self.render_fallback(now);
         }
+        self.touch_buf = events;
     }
 
     fn poll_client_messages(&mut self, now: Instant) {
         if self.clients.is_empty() {
             return;
         }
-        let last_idx = self.clients.len() - 1;
         let prev_active_id = self.active_client_id;
         let mut disconnected = vec![false; self.clients.len()];
         let mut snapshot_only = vec![false; self.clients.len()];
-        let mut frame_updated = vec![false; self.clients.len()];
 
         for idx in 0..self.clients.len() {
-            let is_active = idx == last_idx;
             let msgs: Vec<ClientMessage> = {
                 let conn = &mut self.clients[idx];
                 match conn.rx_acc.feed_nonblocking(&mut conn.stream) {
@@ -887,6 +1082,11 @@ impl DaemonEngine {
             };
 
             for msg in msgs {
+                let is_active = self.clients[idx].promoted
+                    && self.clients[idx].seat_authorized
+                    && self.clients[idx + 1..]
+                        .iter()
+                        .all(|c| !c.promoted || !c.seat_authorized);
                 match msg {
                     ClientMessage::SubmitFrame {
                         width,
@@ -901,13 +1101,18 @@ impl DaemonEngine {
                             && format == self.geometry.pixel_format
                             && pixels.len() == expected_bytes
                         {
+                            self.clients[idx].promoted = true;
+                            let become_active = self.clients[idx].seat_authorized
+                                && self.clients[idx + 1..]
+                                    .iter()
+                                    .all(|c| !c.promoted || !c.seat_authorized);
                             let frame = Arc::new(pixels);
                             self.clients[idx].last_phys_frame = Some(Arc::clone(&frame));
                             self.clients[idx].last_dirty_rect = dirty_rect;
-                            frame_updated[idx] = true;
-                            if is_active {
+                            if become_active {
                                 let cid = self.clients[idx].id;
                                 if self.active_client_id != Some(cid) {
+                                    self.cancel_other_client_touches(cid);
                                     self.release_other_client_keys(cid);
                                     self.active_client_id = Some(cid);
                                 }
@@ -916,9 +1121,15 @@ impl DaemonEngine {
                         }
                     }
                     ClientMessage::EmitKey { key, action } => {
-                        if is_active {
+                        self.clients[idx].promoted = true;
+                        let become_active = self.clients[idx].seat_authorized
+                            && self.clients[idx + 1..]
+                                .iter()
+                                .all(|c| !c.promoted || !c.seat_authorized);
+                        if become_active || is_active {
                             let cid = self.clients[idx].id;
                             if self.active_client_id != Some(cid) {
+                                self.cancel_other_client_touches(cid);
                                 self.release_other_client_keys(cid);
                                 self.active_client_id = Some(cid);
                             }
@@ -930,20 +1141,27 @@ impl DaemonEngine {
                                     self.clients[idx].held_keys.remove(&key);
                                 }
                             }
-                            if let Some(bl) = self.backlight.as_deref_mut() {
-                                let _ = self.oled_power.note_activity(now, bl);
+                            if !self.lid_closed {
+                                self.wake_oled_on_activity(now);
                             }
                             let _ = self.keys.emit_key(key, action);
                         }
                     }
                     ClientMessage::SetBrightness(level) => {
-                        if is_active {
+                        self.clients[idx].promoted = true;
+                        let become_active = self.clients[idx].seat_authorized
+                            && self.clients[idx + 1..]
+                                .iter()
+                                .all(|c| !c.promoted || !c.seat_authorized);
+                        if become_active || is_active {
                             let cid = self.clients[idx].id;
                             if self.active_client_id != Some(cid) {
+                                self.cancel_other_client_touches(cid);
                                 self.release_other_client_keys(cid);
                                 self.active_client_id = Some(cid);
                             }
                             if let Some(bl) = self.backlight.as_deref_mut()
+                                && bl.is_active()
                                 && self.oled_power.set_active_brightness(level, bl).is_ok()
                             {
                                 self.manual_brightness_override = true;
@@ -951,22 +1169,36 @@ impl DaemonEngine {
                         }
                     }
                     ClientMessage::SetBlanked(blanked) => {
-                        if is_active {
+                        self.clients[idx].promoted = true;
+                        let become_active = self.clients[idx].seat_authorized
+                            && self.clients[idx + 1..]
+                                .iter()
+                                .all(|c| !c.promoted || !c.seat_authorized);
+                        if become_active || is_active {
                             let cid = self.clients[idx].id;
                             if self.active_client_id != Some(cid) {
+                                self.cancel_other_client_touches(cid);
                                 self.release_other_client_keys(cid);
                                 self.active_client_id = Some(cid);
                             }
-                            if let Some(bl) = self.backlight.as_deref_mut() {
-                                let _ = self.oled_power.set_blanked(blanked, now, bl);
+                            if blanked {
+                                self.force_oled_blank(now);
+                            } else if !self.lid_closed {
+                                self.wake_oled_on_activity(now);
                             }
                         }
                     }
                     ClientMessage::ApplyConfig(cfg) => {
+                        self.clients[idx].promoted = true;
                         self.clients[idx].last_config = Some(cfg.clone());
-                        if is_active {
+                        let become_active = self.clients[idx].seat_authorized
+                            && self.clients[idx + 1..]
+                                .iter()
+                                .all(|c| !c.promoted || !c.seat_authorized);
+                        if become_active || is_active {
                             let cid = self.clients[idx].id;
                             if self.active_client_id != Some(cid) {
+                                self.cancel_other_client_touches(cid);
                                 self.release_other_client_keys(cid);
                                 self.active_client_id = Some(cid);
                             }
@@ -974,7 +1206,13 @@ impl DaemonEngine {
                         }
                     }
                     ClientMessage::Ping => {
-                        let _ = DaemonMessage::Pong.write_to(&mut self.clients[idx].stream);
+                        if DaemonMessage::Pong
+                            .write_to(&mut self.clients[idx].stream)
+                            .is_err()
+                        {
+                            disconnected[idx] = true;
+                            break;
+                        }
                     }
                     ClientMessage::RequestSnapshot => {
                         if let Ok((width, height, pixels)) = self.capture_logical_rgba() {
@@ -996,17 +1234,11 @@ impl DaemonEngine {
 
         let any_removed = disconnected.iter().any(|&d| d) || snapshot_only.iter().any(|&s| s);
         if any_removed {
-            let any_non_snapshot_disconnected =
-                (0..self.clients.len()).any(|i| disconnected[i] && !snapshot_only[i]);
-            let active_was_snapshot = snapshot_only[last_idx];
             let mut released_keys = Vec::new();
             let mut idx = 0;
-            let mut last_updated = false;
             self.clients.retain_mut(|conn| {
                 let keep = !disconnected[idx] && !snapshot_only[idx];
-                if keep {
-                    last_updated = frame_updated[idx];
-                } else {
+                if !keep {
                     released_keys.extend(conn.held_keys.drain());
                 }
                 idx += 1;
@@ -1015,20 +1247,78 @@ impl DaemonEngine {
             for key in released_keys {
                 let _ = self.keys.emit_key(key, KeyAction::Release);
             }
-            let new_last_id = self.clients.last().map(|c| c.id);
-            let active_changed = prev_active_id.is_some() && new_last_id != prev_active_id;
-            let became_empty = self.clients.is_empty() && any_non_snapshot_disconnected;
-            if active_changed || became_empty {
+            let new_active_id = self.active_client_idx().map(|i| self.clients[i].id);
+            if new_active_id != prev_active_id {
                 self.sync_after_active_client_change(now);
-            } else if active_was_snapshot
-                && last_updated
-                && let Some((Some(frame), dirty, cid)) = self
-                    .clients
-                    .last()
-                    .map(|c| (c.last_phys_frame.clone(), c.last_dirty_rect, c.id))
-            {
-                self.active_client_id = Some(cid);
-                self.present_physical_frame(frame, dirty, now);
+            }
+        }
+    }
+
+    fn active_client_idx(&self) -> Option<usize> {
+        self.clients
+            .iter()
+            .rposition(|c| c.promoted && c.seat_authorized)
+    }
+
+    /// Re-evaluates active `seat0` authorization across connected clients so VT switches
+    /// or user switching suspend background sessions cleanly and restore `FallbackStrip`.
+    pub fn enforce_seat_authorization(&mut self, daemon_euid: u32, now: Instant) {
+        if self.clients.is_empty() || daemon_euid != 0 || !self.config.seat0_path.is_file() {
+            return;
+        }
+        let sudo_uid = std::env::var("SUDO_UID")
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok());
+        let mut changed = false;
+        for conn in &mut self.clients {
+            let allowed = is_peer_uid_authorized_in(
+                conn.peer_uid,
+                daemon_euid,
+                sudo_uid,
+                None,
+                &self.config.seat0_path,
+                &self.config.sessions_dir,
+            );
+            if conn.seat_authorized != allowed {
+                conn.seat_authorized = allowed;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        let next_active_id = self.active_client_idx().map(|i| self.clients[i].id);
+        if next_active_id != self.active_client_id {
+            if let Some(cid) = next_active_id {
+                self.cancel_other_client_touches(cid);
+                self.release_other_client_keys(cid);
+            } else {
+                self.cancel_all_client_touches();
+                self.release_all_client_keys();
+            }
+            self.sync_after_active_client_change(now);
+        }
+    }
+
+    fn poll_seat_authorization(&mut self, now: Instant) {
+        if now.saturating_duration_since(self.last_seat_check) < Duration::from_millis(250) {
+            return;
+        }
+        self.last_seat_check = now;
+        let daemon_euid = unsafe { libc::geteuid() };
+        self.enforce_seat_authorization(daemon_euid, now);
+    }
+
+    fn cancel_all_client_touches(&mut self) {
+        for conn in &mut self.clients {
+            send_touch_cancels(conn);
+        }
+    }
+
+    fn cancel_other_client_touches(&mut self, active_id: u64) {
+        for conn in &mut self.clients {
+            if conn.id != active_id {
+                send_touch_cancels(conn);
             }
         }
     }
@@ -1058,9 +1348,9 @@ impl DaemonEngine {
     fn sync_after_active_client_change(&mut self, now: Instant) {
         let fn_held = self.keyboard.as_ref().map(KeyboardMonitor::is_fn_held);
 
-        while !self.clients.is_empty() {
+        while let Some(idx) = self.active_client_idx() {
             let (cid, cfg, frame, dirty) = {
-                let conn = self.clients.last().expect("non-empty clients");
+                let conn = &self.clients[idx];
                 (
                     conn.id,
                     conn.last_config
@@ -1074,16 +1364,15 @@ impl DaemonEngine {
             self.apply_user_config(&cfg, now);
             let (brightness, blanked) = self.read_power_state();
 
-            let conn = self.clients.last_mut().expect("non-empty clients");
+            let conn = &mut self.clients[idx];
             if let Some(held) = fn_held
                 && DaemonMessage::FnState(held)
                     .write_to(&mut conn.stream)
                     .is_err()
             {
-                if let Some(removed) = self.clients.pop() {
-                    for key in removed.held_keys {
-                        let _ = self.keys.emit_key(key, KeyAction::Release);
-                    }
+                let removed = self.clients.remove(idx);
+                for key in removed.held_keys {
+                    let _ = self.keys.emit_key(key, KeyAction::Release);
                 }
                 continue;
             }
@@ -1092,10 +1381,9 @@ impl DaemonEngine {
                 blanked,
             };
             if power.write_to(&mut conn.stream).is_err() {
-                if let Some(removed) = self.clients.pop() {
-                    for key in removed.held_keys {
-                        let _ = self.keys.emit_key(key, KeyAction::Release);
-                    }
+                let removed = self.clients.remove(idx);
+                for key in removed.held_keys {
+                    let _ = self.keys.emit_key(key, KeyAction::Release);
                 }
                 continue;
             }
@@ -1125,7 +1413,6 @@ impl DaemonEngine {
             eprintln!("pleamar-dfrd: config warning: {w}");
         }
 
-        let prev_adaptive = self.config.adaptive_brightness;
         let prev_pixel_shift = self.config.pixel_shift.clone();
         self.config.apply_user_config(&sanitized);
 
@@ -1140,29 +1427,133 @@ impl DaemonEngine {
             self.pixel_shift = PixelShiftManager::new(self.config.pixel_shift.clone(), now);
             let (inset_x, inset_y) = self.config.pixel_shift.safe_insets();
             let insets_changed = self.fallback.set_safe_insets(inset_x, inset_y);
-            if self.clients.is_empty()
+            if self.active_client_idx().is_none()
                 && (insets_changed || self.pixel_shift.current_offset() != prev_offset)
             {
                 self.render_fallback(now);
-            } else if self.pixel_shift.current_offset() != prev_offset {
+            } else if self.pixel_shift.current_offset() != prev_offset
+                && !self.is_effectively_blanked()
+            {
                 self.re_present_cached(now);
             }
         }
 
-        let preserve_adaptive = prev_adaptive && self.config.adaptive_brightness;
+        let mut oled_cfg = self.config.oled_power.clone();
+        if self.config.adaptive_brightness {
+            self.last_primary_level = None;
+            if let Some(scaled) = self.compute_adaptive_brightness() {
+                oled_cfg.active_brightness = scaled;
+            }
+        }
         if let Some(bl) = self.backlight.as_deref_mut()
             && bl.is_active()
         {
-            let _ = self.oled_power.update_config(
-                self.config.oled_power.clone(),
-                preserve_adaptive,
-                now,
-                bl,
-            );
+            let _ = self.oled_power.update_config(oled_cfg, false, now, bl);
+        } else {
+            let mut noop = NoopBacklight {
+                blanked: self.oled_power.state() == OledPowerState::Blanked,
+                brightness: oled_cfg.active_brightness,
+            };
+            let _ = self
+                .oled_power
+                .update_config(oled_cfg, false, now, &mut noop);
         }
 
         if self.config.adaptive_brightness {
-            self.refresh_adaptive_brightness(now);
+            self.last_adaptive_check = now;
+        }
+    }
+
+    fn is_effectively_blanked(&self) -> bool {
+        self.lid_closed
+            || self.software_blanked
+            || self.oled_power.state() == OledPowerState::Blanked
+    }
+
+    fn present_black_frame(&mut self) {
+        if self.recovery.state() != HardwareState::Healthy || !self.display.is_active() {
+            return;
+        }
+        let (pw, ph) = self.geometry.physical_dimensions();
+        let expected_len = self.geometry.physical_byte_len();
+        if self.black_phys_scratch.len() != expected_len {
+            self.black_phys_scratch = make_black_buffer(expected_len);
+        }
+        let _ = self.display.present_frame(FrameSlice {
+            width: pw,
+            height: ph,
+            format: self.geometry.pixel_format,
+            data: &self.black_phys_scratch,
+            dirty_rect: None,
+        });
+        let _ = self.display.flush();
+    }
+
+    fn force_oled_blank(&mut self, now: Instant) {
+        if let Some(bl) = self.backlight.as_deref_mut()
+            && bl.is_active()
+        {
+            let _ = self.oled_power.set_blanked(true, now, bl);
+            self.software_blanked = false;
+        } else {
+            let mut noop = NoopBacklight {
+                blanked: false,
+                brightness: self.config.oled_power.active_brightness,
+            };
+            let _ = self.oled_power.set_blanked(true, now, &mut noop);
+            self.software_blanked = true;
+            self.present_black_frame();
+        }
+    }
+
+    fn wake_oled_on_activity(&mut self, now: Instant) {
+        if self.lid_closed {
+            return;
+        }
+        let was_sw_blanked = self.software_blanked;
+        if let Some(bl) = self.backlight.as_deref_mut()
+            && bl.is_active()
+        {
+            let _ = self.oled_power.note_activity(now, bl);
+        } else {
+            let mut noop = NoopBacklight {
+                blanked: self.oled_power.state() == OledPowerState::Blanked,
+                brightness: self.config.oled_power.active_brightness,
+            };
+            let _ = self.oled_power.note_activity(now, &mut noop);
+        }
+        if was_sw_blanked {
+            self.software_blanked = false;
+            self.re_present_cached(now);
+        }
+    }
+
+    fn tick_oled_power(&mut self, now: Instant) {
+        let prev_state = self.oled_power.state();
+        let has_hw_bl = self
+            .backlight
+            .as_deref()
+            .is_some_and(BacklightBackend::is_active);
+        let next_state = if let Some(bl) = self.backlight.as_deref_mut()
+            && bl.is_active()
+        {
+            self.oled_power.tick(now, bl).ok()
+        } else {
+            let mut noop = NoopBacklight {
+                blanked: prev_state == OledPowerState::Blanked,
+                brightness: self.config.oled_power.active_brightness,
+            };
+            self.oled_power.tick(now, &mut noop).ok()
+        };
+        if let Some(st) = next_state {
+            if st == OledPowerState::Blanked && prev_state != OledPowerState::Blanked && !has_hw_bl
+            {
+                self.software_blanked = true;
+                self.present_black_frame();
+            } else if st != OledPowerState::Blanked && self.software_blanked {
+                self.software_blanked = false;
+                self.re_present_cached(now);
+            }
         }
     }
 
@@ -1219,7 +1610,10 @@ impl DaemonEngine {
     }
 
     fn present_cached_with_dirty(&mut self, dirty_rect: Option<[u32; 4]>, now: Instant) {
-        if self.recovery.state() != HardwareState::Healthy {
+        if self.recovery.state() != HardwareState::Healthy
+            || self.lid_closed
+            || self.software_blanked
+        {
             return;
         }
         let Some(src) = self.cached_phys_frame.as_ref() else {
@@ -1257,19 +1651,53 @@ impl DaemonEngine {
 
     fn read_power_state(&self) -> (f32, bool) {
         match &self.backlight {
-            Some(bl) => (
+            Some(bl) if bl.is_active() => (
                 bl.brightness().unwrap_or(1.0),
                 bl.is_blanked().unwrap_or(false),
             ),
-            None => (1.0, false),
+            _ => (
+                self.config.oled_power.active_brightness,
+                self.is_effectively_blanked(),
+            ),
         }
     }
 }
 
 impl Drop for DaemonEngine {
     fn drop(&mut self) {
+        self.cancel_all_client_touches();
         self.release_all_client_keys();
+        if let Some(bl) = self.backlight.as_deref_mut()
+            && bl.is_active()
+        {
+            let _ = bl.set_blanked(true);
+        } else {
+            self.present_black_frame();
+        }
         let _ = std::fs::remove_file(&self.config.socket_path);
+    }
+}
+
+fn make_black_buffer(byte_len: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; byte_len];
+    let (pixels, _) = buf.as_chunks_mut::<4>();
+    for px in pixels {
+        *px = [0, 0, 0, 0xFF];
+    }
+    buf
+}
+
+fn send_touch_cancels(conn: &mut ClientConn) {
+    if conn.active_touches.is_empty() {
+        return;
+    }
+    let mut canceled: Vec<TouchEvent> = conn.active_touches.drain().map(|(_, ev)| ev).collect();
+    canceled.sort_by_key(|ev| ev.slot);
+    for mut ev in canceled {
+        ev.phase = TouchPhase::Cancel;
+        if DaemonMessage::Touch(ev).write_to(&mut conn.stream).is_err() {
+            break;
+        }
     }
 }
 
@@ -1305,21 +1733,6 @@ fn query_peer_uid(stream: &UnixStream) -> Option<u32> {
     }
 }
 
-fn is_peer_uid_authorized(peer_uid: u32, active_owner_uid: Option<u32>) -> bool {
-    let daemon_euid = unsafe { libc::geteuid() };
-    let sudo_uid = std::env::var("SUDO_UID")
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok());
-    is_peer_uid_authorized_in(
-        peer_uid,
-        daemon_euid,
-        sudo_uid,
-        active_owner_uid,
-        Path::new("/run/systemd/seats/seat0"),
-        Path::new("/run/systemd/sessions"),
-    )
-}
-
 /// Evaluates whether `peer_uid` is authorized to connect to `pleamar-dfrd`'s IPC socket.
 #[must_use]
 pub fn is_peer_uid_authorized_in(
@@ -1340,21 +1753,24 @@ pub fn is_peer_uid_authorized_in(
         return true;
     }
     if systemd_seat0_path.is_file() {
+        let mut seat_declared_active = false;
         if let Ok(seat_text) = std::fs::read_to_string(systemd_seat0_path) {
             for line in seat_text.lines() {
-                if let Some(uid_str) = line.strip_prefix("ACTIVE_UID=")
-                    && uid_str.trim().parse::<u32>().ok() == Some(peer_uid)
-                {
-                    return true;
+                if let Some(uid_str) = line.strip_prefix("ACTIVE_UID=") {
+                    seat_declared_active = true;
+                    if uid_str.trim().parse::<u32>().ok() == Some(peer_uid) {
+                        return true;
+                    }
                 }
-                if let Some(sess_id) = line.strip_prefix("ACTIVE=")
-                    && session_matches_uid(&systemd_sessions_dir.join(sess_id.trim()), peer_uid)
-                {
-                    return true;
+                if let Some(sess_id) = line.strip_prefix("ACTIVE=") {
+                    seat_declared_active = true;
+                    if session_matches_uid(&systemd_sessions_dir.join(sess_id.trim()), peer_uid) {
+                        return true;
+                    }
                 }
             }
         }
-        if let Ok(entries) = std::fs::read_dir(systemd_sessions_dir) {
+        if !seat_declared_active && let Ok(entries) = std::fs::read_dir(systemd_sessions_dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
                 if p.is_file() && session_is_active_seat0_uid(&p, peer_uid) {

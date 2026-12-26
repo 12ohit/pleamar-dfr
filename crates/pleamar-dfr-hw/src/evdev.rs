@@ -311,7 +311,6 @@ impl MtStateMachine {
 
     fn flush_report(&mut self, ts_ms: u64, out: &mut Vec<TouchEvent>) {
         let mut emitted = Vec::new();
-        let min_y = self.bounds.min_y;
         for (slot_idx, slot) in self.slots.iter_mut().enumerate() {
             let phase = if slot.pending_down {
                 slot.pending_down = false;
@@ -321,7 +320,8 @@ impl MtStateMachine {
                 slot.pending_up = false;
                 slot.moved = false;
                 let snapshot = *slot;
-                slot.raw_y = min_y;
+                // Preserve `raw_y` across Up to match Linux Type-B MT kernel slot state
+                // when a 2D digitizer omits an unchanged ABS_MT_POSITION_Y on the next Down.
                 slot.has_y = false;
                 emitted.push((slot_idx as u32, TouchPhase::Up, snapshot));
                 None

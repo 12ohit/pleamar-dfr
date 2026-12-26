@@ -363,6 +363,11 @@ impl KeyboardStateTracker {
         self.fn_held
     }
 
+    /// Synchronizes `fn_held` directly with a kernel `EVIOCGKEY` probe.
+    pub fn set_fn_held(&mut self, held: bool) {
+        self.fn_held = held;
+    }
+
     /// Processes a batch of raw keyboard `input_event`s and returns aggregated [`KeyboardActivity`].
     pub fn process_events(&mut self, events: &[RawInputEvent]) -> KeyboardActivity {
         let mut out = KeyboardActivity::default();
@@ -510,9 +515,20 @@ impl KeyboardMonitor {
         self.rescan()
     }
 
-    /// Scans `input_dir` for newly attached matching keyboards/pointers, returning newly opened devices.
+    /// Scans `input_dir` for newly attached matching keyboards/pointers, pruning
+    /// any stale FDs whose kernel node disconnected, and returns newly opened devices.
     pub fn rescan(&mut self) -> Vec<(PathBuf, String)> {
+        // Prune FDs whose kernel evdev node has gone away (even if poll() hasn't read ENODEV yet)
+        // so recreated devices at the same `/dev/input/eventN` path can be reopened immediately.
+        self.fds
+            .retain(|dev| query_name(dev.fd.as_raw_fd()).is_some());
+
         let Ok(candidates) = enumerate_event_devices(&self.input_dir) else {
+            self.fn_held = self
+                .fds
+                .iter()
+                .any(|d| d.is_keyboard && d.tracker.is_fn_held());
+            self.needs_rescan = !self.has_keyboard();
             return Vec::new();
         };
         let mut added = Vec::new();
@@ -538,19 +554,53 @@ impl KeyboardMonitor {
                 false
             };
             if is_keyboard || is_pointer {
+                let mut tracker = KeyboardStateTracker::default();
+                if is_keyboard && let Some(held) = query_fn_held(raw_fd) {
+                    tracker.set_fn_held(held);
+                }
                 added.push((path.clone(), name.clone()));
                 self.fds.push(WatchedInput {
                     path,
                     name,
                     is_keyboard,
                     is_pointer,
-                    tracker: KeyboardStateTracker::default(),
+                    tracker,
                     fd,
                 });
             }
         }
+        self.fn_held = self
+            .fds
+            .iter()
+            .any(|d| d.is_keyboard && d.tracker.is_fn_held());
         self.needs_rescan = !self.has_keyboard();
         added
+    }
+
+    /// Re-synchronizes `KEY_FN` held state against kernel `EVIOCGKEY` bitmaps on all
+    /// attached keyboards (e.g. after `PrepareForSleep(false)`), returning `Some(held)`
+    /// if the aggregate state changed.
+    pub fn sync_fn_from_kernel(&mut self) -> Option<bool> {
+        self.fds
+            .retain(|dev| query_name(dev.fd.as_raw_fd()).is_some());
+        for dev in &mut self.fds {
+            if dev.is_keyboard
+                && let Some(held) = query_fn_held(dev.fd.as_raw_fd())
+            {
+                dev.tracker.set_fn_held(held);
+            }
+        }
+        self.needs_rescan = !self.has_keyboard();
+        let next_fn = self
+            .fds
+            .iter()
+            .any(|d| d.is_keyboard && d.tracker.is_fn_held());
+        if next_fn != self.fn_held {
+            self.fn_held = next_fn;
+            Some(next_fn)
+        } else {
+            None
+        }
     }
 
     /// Returns whether `KEY_FN` is currently held.
@@ -638,6 +688,21 @@ fn query_id(fd: RawFd) -> Option<(u16, u16)> {
         return None;
     }
     Some((id.vendor, id.product))
+}
+
+fn query_fn_held(fd: RawFd) -> Option<bool> {
+    let mut key_bits = [0u8; 96];
+    let rc = unsafe {
+        libc::ioctl(
+            fd,
+            ioc(2, b'E', 0x18, key_bits.len()),
+            key_bits.as_mut_ptr(),
+        )
+    };
+    if rc < 0 {
+        return None;
+    }
+    Some(has_bit(&key_bits, KEY_FN))
 }
 
 fn has_bit(bits: &[u8], code: u16) -> bool {

@@ -36,6 +36,9 @@ impl Default for BacklightConfig {
 
 /// Discovers the primary laptop display backlight directory (excluding Touch Bar nodes),
 /// used for optional adaptive brightness tracking.
+///
+/// Prefers native GPU `"raw"` backlights (e.g. `intel_backlight`, `amdgpu_bl0`,
+/// `apple-panel-bl`) over `"platform"` (`gmux_backlight`) and `"firmware"` (`acpi_video0`).
 #[must_use]
 pub fn discover_primary_backlight_dir(config: &BacklightConfig) -> Option<PathBuf> {
     let entries = std::fs::read_dir(&config.sysfs_root).ok()?;
@@ -43,19 +46,32 @@ pub fn discover_primary_backlight_dir(config: &BacklightConfig) -> Option<PathBu
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.join("max_brightness").is_file())
+        .filter(|path| {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            !config
+                .name_patterns
+                .iter()
+                .any(|pat| name.contains(&pat.to_ascii_lowercase()))
+        })
         .collect();
-    dirs.sort();
-    dirs.into_iter().find(|path| {
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        !config
-            .name_patterns
-            .iter()
-            .any(|pat| name.contains(&pat.to_ascii_lowercase()))
-    })
+    dirs.sort_by_key(|p| {
+        let rank = match std::fs::read_to_string(p.join("type"))
+            .ok()
+            .as_deref()
+            .map(str::trim)
+        {
+            Some("raw") => 0u8,
+            Some("platform") => 1u8,
+            Some("firmware") => 2u8,
+            _ => 3u8,
+        };
+        (rank, p.clone())
+    });
+    dirs.into_iter().next()
 }
 
 /// Reads the normalized (`0.0..=1.0`) brightness level from a primary backlight directory.
@@ -174,6 +190,11 @@ impl SysfsBacklightBackend {
         self.active.as_ref().map(|a| a.max_brightness)
     }
 
+    /// Releases cached backlight sysfs metadata cleanly before sleep or USB bus cycling.
+    pub fn release_device(&mut self) {
+        self.active = None;
+    }
+
     /// Re-discovers and re-reads sysfs backlight limits after resume/hotplug.
     pub fn reopen(&mut self) -> Result<()> {
         self.active = None;
@@ -207,6 +228,11 @@ impl SysfsBacklightBackend {
 impl BacklightBackend for SysfsBacklightBackend {
     fn is_active(&self) -> bool {
         self.is_active()
+    }
+
+    fn release_device(&mut self) -> pleamar_dfr_hal::Result<()> {
+        self.release_device();
+        Ok(())
     }
 
     fn reopen(&mut self) -> pleamar_dfr_hal::Result<()> {

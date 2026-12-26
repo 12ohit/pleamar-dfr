@@ -963,3 +963,69 @@ fn keyboard_tracker_separates_combo_btns_and_unknown_usb_id_falls_back() {
         (TouchbarVariant::T2NoEsc, VariantSource::GeometryFallback)
     );
 }
+
+#[test]
+fn primary_backlight_discovery_prefers_raw_over_firmware_and_platform() {
+    let root = std::env::temp_dir().join(format!("pleamar-dfr-bl-raw-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+
+    let acpi = root.join("acpi_video0");
+    let gmux = root.join("gmux_backlight");
+    let intel = root.join("intel_backlight");
+    let appletb = root.join("appletb_backlight");
+    for d in [&acpi, &gmux, &intel, &appletb] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("max_brightness"), "100\n").unwrap();
+        std::fs::write(d.join("brightness"), "50\n").unwrap();
+    }
+    std::fs::write(acpi.join("type"), "firmware\n").unwrap();
+    std::fs::write(gmux.join("type"), "platform\n").unwrap();
+    std::fs::write(intel.join("type"), "raw\n").unwrap();
+    std::fs::write(appletb.join("type"), "raw\n").unwrap();
+
+    let cfg = BacklightConfig {
+        sysfs_root: root.clone(),
+        ..Default::default()
+    };
+    assert_eq!(
+        discover_primary_backlight_dir(&cfg).as_deref(),
+        Some(intel.as_path())
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn evdev_2d_digitizer_preserves_y_across_up_when_kernel_omits_unchanged_y() {
+    let bounds = AbsAxisBounds {
+        min_x: 0,
+        max_x: 100,
+        min_y: 0,
+        max_y: 2000,
+    };
+    let geom = DisplayGeometry::apple_silicon_2008x64(); // portrait digitizer -> Deg90
+    let mut mt = MtStateMachine::new(bounds, geom);
+    let mut out = Vec::new();
+
+    for ev in [
+        // First tap at physical (50, 1200) -> Deg90 norm_x = 0.6
+        raw_ev(1, 0, 3, 0x2f, 0),
+        raw_ev(1, 0, 3, 0x39, 1),
+        raw_ev(1, 0, 3, 0x35, 50),
+        raw_ev(1, 0, 3, 0x36, 1200),
+        raw_ev(1, 0, 0, 0, 0),
+        // Lift
+        raw_ev(1, 10_000, 3, 0x39, -1),
+        raw_ev(1, 10_000, 0, 0, 0),
+        // Second tap on slot 0 at exact same Y=1200; kernel omits ABS_MT_POSITION_Y
+        raw_ev(1, 20_000, 3, 0x39, 2),
+        raw_ev(1, 20_000, 3, 0x35, 55),
+        raw_ev(1, 20_000, 0, 0, 0),
+    ] {
+        mt.push_event(&ev, &mut out);
+    }
+
+    assert_eq!(out.len(), 3);
+    assert_eq!(out[2].phase, TouchPhase::Down);
+    assert!((out[2].norm_x - 0.6).abs() < 1e-4);
+}

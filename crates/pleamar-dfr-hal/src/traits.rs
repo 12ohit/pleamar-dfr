@@ -169,6 +169,11 @@ pub trait BacklightBackend: Send {
         true
     }
 
+    /// Releases cached sysfs backlight handles cleanly before sleep or USB bus cycling.
+    fn release_device(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// Re-discovers and re-opens the backlight node after sleep or late driver probe.
     fn reopen(&mut self) -> Result<()> {
         Ok(())

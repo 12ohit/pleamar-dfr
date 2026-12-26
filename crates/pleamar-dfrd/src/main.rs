@@ -12,7 +12,7 @@ use pleamar_dfr_hw::{
     detect_touchbar_variant, discover_primary_backlight_dir,
 };
 use pleamar_dfr_ipc::resolve_socket_path;
-use pleamar_dfrd::{DaemonConfig, DaemonEngine, spawn_prepare_for_sleep_listener};
+use pleamar_dfrd::{DaemonConfig, DaemonEngine, spawn_system_power_listener};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -63,6 +63,9 @@ fn main() {
         recovery: RecoveryConfig::default(),
         t2_recovery: None,
         touchbar_variant: None,
+        acpi_lid_root: None,
+        seat0_path: PathBuf::from("/run/systemd/seats/seat0"),
+        sessions_dir: PathBuf::from("/run/systemd/sessions"),
         debug_touch: std::env::var_os("PLEAMAR_DFRD_DEBUG_TOUCH").is_some(),
     };
     match load_layered_config(Some(Path::new(DEFAULT_SYSTEM_CONFIG_PATH)), None) {
@@ -249,6 +252,7 @@ fn main() {
         cfg.t2_recovery = Some(T2RecoveryConfig::default());
         cfg.auto_discover_primary_backlight = true;
         cfg.primary_backlight_dir = discover_primary_backlight_dir(&BacklightConfig::default());
+        cfg.acpi_lid_root = Some(PathBuf::from("/proc/acpi/button/lid"));
     }
 
     let watch_pointer = cfg.wake_on_pointer;
@@ -264,7 +268,7 @@ fn main() {
         std::process::exit(1);
     });
     if !simulator_mode {
-        engine.set_sleep_receiver(spawn_prepare_for_sleep_listener());
+        engine.set_power_receiver(spawn_system_power_listener());
         if let Ok(kbd) = KeyboardMonitor::open_with_options(watch_pointer) {
             for (path, name) in kbd.devices() {
                 println!("pleamar-dfrd · input {} ({:?})", path.display(), name);

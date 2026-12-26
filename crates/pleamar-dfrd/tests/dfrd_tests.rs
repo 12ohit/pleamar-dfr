@@ -7,7 +7,12 @@ use pleamar_dfr_hal::{
 };
 use pleamar_dfr_hw::{HardwareState, OledPowerConfig, RecoveryConfig, T2RecoveryConfig};
 use pleamar_dfr_ipc::{IpcClient, IpcDisplay, IpcKeys, IpcTouch};
-use pleamar_dfrd::{DaemonConfig, DaemonEngine, FallbackStrip, is_peer_uid_authorized_in};
+use pleamar_dfrd::{
+    DaemonConfig, DaemonEngine, FallbackStrip, SystemPowerEvent, is_peer_uid_authorized_in,
+    read_acpi_lid_closed_in,
+};
+use std::io::Write;
+use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -1476,4 +1481,618 @@ fn peer_uid_authorization_enforces_root_seat_and_non_systemd_rules() {
     ));
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn sleep_blanks_oled_with_inhibitor_ack_and_wakes_at_adaptive_brightness() {
+    let pid = std::process::id();
+    let sock = std::env::temp_dir().join(format!("pleamar-dfrd-sleep-ack-{pid}.sock"));
+    let bl_dir = std::env::temp_dir().join(format!("pleamar-dfrd-prim-bl-{pid}"));
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_dir_all(&bl_dir);
+    std::fs::create_dir_all(&bl_dir).unwrap();
+    std::fs::write(bl_dir.join("max_brightness"), "1000\n").unwrap();
+    std::fs::write(bl_dir.join("brightness"), "400\n").unwrap();
+
+    let sim = Arc::new(Mutex::new(
+        SimulatorBackend::new(SimulatorConfig::default()).unwrap(),
+    ));
+    let mut engine = DaemonEngine::new(
+        DaemonConfig {
+            socket_path: sock.clone(),
+            adaptive_brightness: true,
+            min_adaptive_brightness: 0.2,
+            primary_backlight_dir: Some(bl_dir.clone()),
+            touchbar_variant: Some(TouchbarVariant::T2NoEsc),
+            ..Default::default()
+        },
+        Box::new(SharedSim(sim.clone())),
+        Box::new(SharedSim(sim.clone())),
+        Some(Box::new(SharedSim(sim.clone()))),
+        Box::new(SharedSim(sim.clone())),
+    )
+    .unwrap();
+
+    // Expected adaptive brightness: 0.2 + (1.0 - 0.2) * 0.4 = 0.52.
+    assert!((sim.lock().unwrap().brightness().unwrap() - 0.52).abs() < 0.02);
+
+    let (pwr_tx, pwr_rx) = mpsc::channel();
+    engine.set_power_receiver(pwr_rx);
+
+    let t0 = Instant::now();
+    let (ack_tx, ack_rx) = mpsc::channel();
+    pwr_tx
+        .send(SystemPowerEvent::PrepareForSleep {
+            sleeping: true,
+            ack: Some(ack_tx),
+        })
+        .unwrap();
+    engine.step(t0);
+
+    // PrepareForSleep(true) must blank the OLED and signal the sleep-inhibitor ack immediately.
+    assert_eq!(engine.hardware_state(), HardwareState::Suspended);
+    assert!(sim.lock().unwrap().is_blanked().unwrap());
+    assert!(ack_rx.try_recv().is_ok());
+
+    // PrepareForSleep(false) wakes OLED directly at adaptive brightness (0.52), not 1.0.
+    pwr_tx
+        .send(SystemPowerEvent::PrepareForSleep {
+            sleeping: false,
+            ack: None,
+        })
+        .unwrap();
+    engine.step(t0 + Duration::from_secs(5));
+    assert_eq!(engine.hardware_state(), HardwareState::Healthy);
+    assert!(!sim.lock().unwrap().is_blanked().unwrap());
+    assert!((sim.lock().unwrap().brightness().unwrap() - 0.52).abs() < 0.02);
+
+    let _ = std::fs::remove_dir_all(&bl_dir);
+    let _ = std::fs::remove_file(&sock);
+}
+
+#[test]
+fn lid_close_blanks_touchbar_suppresses_wake_and_reopens_cleanly() {
+    let pid = std::process::id();
+    let sock = std::env::temp_dir().join(format!("pleamar-dfrd-lid-{pid}.sock"));
+    let lid_root = std::env::temp_dir().join(format!("pleamar-dfrd-lid-acpi-{pid}"));
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_dir_all(&lid_root);
+    let lid0 = lid_root.join("LID0");
+    std::fs::create_dir_all(&lid0).unwrap();
+    std::fs::write(lid0.join("state"), "state:      open\n").unwrap();
+    assert_eq!(read_acpi_lid_closed_in(&lid_root), Some(false));
+
+    let sim = Arc::new(Mutex::new(
+        SimulatorBackend::new(SimulatorConfig::default()).unwrap(),
+    ));
+    let mut engine = DaemonEngine::new(
+        DaemonConfig {
+            socket_path: sock.clone(),
+            adaptive_brightness: false,
+            acpi_lid_root: Some(lid_root.clone()),
+            pixel_shift: PixelShiftConfig {
+                enabled: true,
+                max_shift_x: 2,
+                max_shift_y: 1,
+                step_interval: Duration::from_secs(1),
+            },
+            touchbar_variant: Some(TouchbarVariant::T2NoEsc),
+            ..Default::default()
+        },
+        Box::new(SharedSim(sim.clone())),
+        Box::new(SharedSim(sim.clone())),
+        Some(Box::new(SharedSim(sim.clone()))),
+        Box::new(SharedSim(sim.clone())),
+    )
+    .unwrap();
+
+    let t0 = Instant::now();
+    std::fs::write(lid0.join("state"), "state:      closed\n").unwrap();
+    assert_eq!(read_acpi_lid_closed_in(&lid_root), Some(true));
+    engine.step(t0 + Duration::from_secs(1));
+    assert!(engine.is_lid_closed());
+    assert!(sim.lock().unwrap().is_blanked().unwrap());
+    let frames_while_closed = sim.lock().unwrap().frame_count();
+
+    // Touches and pixel-shift ticks while lid is closed must not wake or redraw the Touch Bar.
+    sim.lock()
+        .unwrap()
+        .push_logical_touch(0, TouchPhase::Down, 89.0, 30.0, 100);
+    engine.step(t0 + Duration::from_secs(3));
+    assert!(sim.lock().unwrap().is_blanked().unwrap());
+    assert_eq!(sim.lock().unwrap().frame_count(), frames_while_closed);
+    assert!(sim.lock().unwrap().key_log().is_empty());
+
+    // Opening the lid wakes the OLED and re-presents the strip.
+    std::fs::write(lid0.join("state"), "state:      open\n").unwrap();
+    engine.step(t0 + Duration::from_secs(4));
+    assert!(!engine.is_lid_closed());
+    assert!(!sim.lock().unwrap().is_blanked().unwrap());
+    assert!(sim.lock().unwrap().frame_count() > frames_while_closed);
+
+    let _ = std::fs::remove_dir_all(&lid_root);
+    let _ = std::fs::remove_file(&sock);
+}
+
+#[test]
+fn forced_t2_usb_cycle_releases_active_display_before_cycling_config() {
+    let pid = std::process::id();
+    let sock = std::env::temp_dir().join(format!("pleamar-dfrd-t2split-{pid}.sock"));
+    let sysfs_root = std::env::temp_dir().join(format!("pleamar-dfrd-t2split-sysfs-{pid}"));
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_dir_all(&sysfs_root);
+
+    let usb_devs = sysfs_root.join("bus/usb/devices");
+    let drv_dir = sysfs_root.join("bus/usb/drivers/appletbdrm");
+    let t2_dev = usb_devs.join("7-6");
+    let iface = t2_dev.join("7-6:2.1");
+    std::fs::create_dir_all(&iface).unwrap();
+    std::fs::create_dir_all(&drv_dir).unwrap();
+    std::fs::write(t2_dev.join("idVendor"), "05ac\n").unwrap();
+    std::fs::write(t2_dev.join("idProduct"), "8302\n").unwrap();
+    std::fs::write(t2_dev.join("bConfigurationValue"), "2\n").unwrap();
+    std::fs::write(iface.join("bInterfaceClass"), "10\n").unwrap();
+    std::os::unix::fs::symlink(&drv_dir, iface.join("driver")).unwrap();
+
+    let sim = Arc::new(Mutex::new(
+        SimulatorBackend::new(SimulatorConfig::default()).unwrap(),
+    ));
+    // Display succeeds first, while touch fails once -> sets `force_usb_cycle_next = true`.
+    let lifecycle = Arc::new(Mutex::new(MockLifecycleState {
+        display_active: false,
+        touch_active: false,
+        backlight_active: false,
+        fail_display_reacquire: 0,
+        fail_touch_reopen: 1,
+        ..Default::default()
+    }));
+
+    let mut engine = DaemonEngine::new(
+        DaemonConfig {
+            socket_path: sock.clone(),
+            recovery: RecoveryConfig {
+                initial_backoff: Duration::from_millis(20),
+                max_backoff: Duration::from_millis(50),
+                max_attempts: None,
+            },
+            t2_recovery: Some(T2RecoveryConfig {
+                usb_devices_root: usb_devs,
+                appletbdrm_driver_dir: drv_dir,
+                config_settle_delay: Duration::ZERO,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        Box::new(MockRecoveryBackend {
+            sim: sim.clone(),
+            state: lifecycle.clone(),
+        }),
+        Box::new(MockRecoveryBackend {
+            sim: sim.clone(),
+            state: lifecycle.clone(),
+        }),
+        Some(Box::new(MockRecoveryBackend {
+            sim: sim.clone(),
+            state: lifecycle.clone(),
+        })),
+        Box::new(SharedSim(sim.clone())),
+    )
+    .unwrap();
+
+    let t0 = Instant::now();
+    // Attempt 1: display succeeds, touch fails -> display is active, `force_usb_cycle_next` set.
+    engine.step(t0);
+    assert!(lifecycle.lock().unwrap().display_active);
+    assert!(!lifecycle.lock().unwrap().touch_active);
+    assert_eq!(lifecycle.lock().unwrap().display_releases, 0);
+
+    // Attempt 2: before forced USB config cycle, active display MUST be released and reacquired.
+    engine.step(t0 + Duration::from_millis(30));
+    assert_eq!(engine.hardware_state(), HardwareState::Healthy);
+    assert_eq!(lifecycle.lock().unwrap().display_releases, 1);
+    assert_eq!(lifecycle.lock().unwrap().display_reacquires, 2);
+    assert_eq!(lifecycle.lock().unwrap().touch_reopens, 1);
+
+    let _ = std::fs::remove_dir_all(&sysfs_root);
+    let _ = std::fs::remove_file(&sock);
+}
+
+#[test]
+fn touch_cancel_emitted_on_client_preemption_and_sleep() {
+    let sock = std::env::temp_dir().join(format!(
+        "pleamar-dfrd-touchcancel-{}.sock",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&sock);
+    let sim = Arc::new(Mutex::new(
+        SimulatorBackend::new(SimulatorConfig::default()).unwrap(),
+    ));
+    let mut engine = DaemonEngine::new(
+        DaemonConfig {
+            socket_path: sock.clone(),
+            adaptive_brightness: false,
+            pixel_shift: PixelShiftConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            touchbar_variant: Some(TouchbarVariant::T2NoEsc),
+            ..Default::default()
+        },
+        Box::new(SharedSim(sim.clone())),
+        Box::new(SharedSim(sim.clone())),
+        Some(Box::new(SharedSim(sim.clone()))),
+        Box::new(SharedSim(sim.clone())),
+    )
+    .unwrap();
+
+    let t0 = Instant::now();
+    let connect_and_promote = |engine: &mut DaemonEngine| {
+        let client = std::thread::scope(|s| {
+            let h = s.spawn(|| IpcClient::connect(&sock).unwrap());
+            while !h.is_finished() {
+                engine.step(t0);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            h.join().unwrap()
+        });
+        client.apply_config(&UserConfig::default()).unwrap();
+        for _ in 0..10 {
+            engine.step(t0);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        client
+    };
+
+    let client_a = connect_and_promote(&mut engine);
+    let mut touch_a = IpcTouch(client_a.clone());
+
+    // Client A receives Down on slot 0 and holds finger down.
+    sim.lock()
+        .unwrap()
+        .push_logical_touch(0, TouchPhase::Down, 100.0, 30.0, 10);
+    engine.step(t0 + Duration::from_millis(5));
+    let mut rx_a = Vec::new();
+    for _ in 0..10 {
+        let _ = touch_a.poll_events(&mut rx_a);
+        if !rx_a.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(rx_a.len(), 1);
+    assert_eq!(rx_a[0].phase, TouchPhase::Down);
+
+    // Client B connects and preempts Client A -> Client A must receive TouchPhase::Cancel.
+    let client_b = connect_and_promote(&mut engine);
+    let mut touch_b = IpcTouch(client_b.clone());
+    rx_a.clear();
+    for _ in 0..15 {
+        let _ = touch_a.poll_events(&mut rx_a);
+        if !rx_a.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(rx_a.len(), 1);
+    assert_eq!(rx_a[0].slot, 0);
+    assert_eq!(rx_a[0].phase, TouchPhase::Cancel);
+
+    // Client B holds finger on slot 1, then PrepareForSleep(true) fires -> Client B gets Cancel.
+    sim.lock()
+        .unwrap()
+        .push_logical_touch(1, TouchPhase::Down, 200.0, 30.0, 20);
+    engine.step(t0 + Duration::from_millis(10));
+    let mut rx_b = Vec::new();
+    for _ in 0..15 {
+        let _ = touch_b.poll_events(&mut rx_b);
+        if !rx_b.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(rx_b.len(), 1);
+    assert_eq!(rx_b[0].phase, TouchPhase::Down);
+
+    engine.on_prepare_for_sleep(true, t0 + Duration::from_millis(20));
+    rx_b.clear();
+    for _ in 0..15 {
+        let _ = touch_b.poll_events(&mut rx_b);
+        if !rx_b.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(rx_b.len(), 1);
+    assert_eq!(rx_b[0].slot, 1);
+    assert_eq!(rx_b[0].phase, TouchPhase::Cancel);
+
+    let _ = std::fs::remove_file(&sock);
+}
+
+#[test]
+fn seat0_switch_suspends_background_user_to_fallback_and_restores_on_return() {
+    let pid = std::process::id();
+    let sock = std::env::temp_dir().join(format!("pleamar-dfrd-seat-sw-{pid}.sock"));
+    let root = std::env::temp_dir().join(format!("pleamar-dfrd-seat-sw-dir-{pid}"));
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_dir_all(&root);
+    let seat0 = root.join("seats/seat0");
+    let sessions = root.join("sessions");
+    std::fs::create_dir_all(seat0.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&sessions).unwrap();
+
+    let my_uid = unsafe { libc::geteuid() };
+    std::fs::write(&seat0, format!("ACTIVE=c1\nACTIVE_UID={my_uid}\n")).unwrap();
+    std::fs::write(
+        sessions.join("c1"),
+        format!("UID={my_uid}\nSEAT=seat0\nSTATE=active\n"),
+    )
+    .unwrap();
+
+    let geom = DisplayGeometry::macbook_intel_2170x60();
+    let sim = Arc::new(Mutex::new(
+        SimulatorBackend::new(SimulatorConfig {
+            geometry: geom,
+            ..Default::default()
+        })
+        .unwrap(),
+    ));
+    let mut engine = DaemonEngine::new(
+        DaemonConfig {
+            socket_path: sock.clone(),
+            adaptive_brightness: false,
+            pixel_shift: PixelShiftConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            seat0_path: seat0.clone(),
+            sessions_dir: sessions.clone(),
+            touchbar_variant: Some(TouchbarVariant::T2NoEsc),
+            ..Default::default()
+        },
+        Box::new(SharedSim(sim.clone())),
+        Box::new(SharedSim(sim.clone())),
+        None,
+        Box::new(SharedSim(sim.clone())),
+    )
+    .unwrap();
+    let fallback_rgba = sim.lock().unwrap().logical_rgba().to_vec();
+
+    let t0 = Instant::now();
+    let client = std::thread::scope(|s| {
+        let h = s.spawn(|| IpcClient::connect(&sock).unwrap());
+        while !h.is_finished() {
+            engine.step(t0);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        h.join().unwrap()
+    });
+    let custom_logical =
+        render_default_test_strip(geom.logical_width, geom.logical_height, Some(3));
+    let (pw, ph, phys) = transform_frame_to_vec(
+        &custom_logical,
+        geom.logical_width,
+        geom.logical_height,
+        PixelFormat::Rgba8888,
+        geom.pixel_format,
+        geom.native_orientation,
+    )
+    .unwrap();
+    let mut disp = IpcDisplay(client.clone());
+    std::thread::scope(|s| {
+        let h = s.spawn(|| {
+            disp.present_frame(FrameSlice {
+                width: pw,
+                height: ph,
+                format: geom.pixel_format,
+                data: &phys,
+                dirty_rect: None,
+            })
+            .unwrap();
+        });
+        while !h.is_finished() {
+            engine.step(t0);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        h.join().unwrap();
+    });
+    for _ in 0..10 {
+        engine.step(t0);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let client_rgba = sim.lock().unwrap().logical_rgba().to_vec();
+    assert_ne!(client_rgba, fallback_rgba);
+
+    // Switch seat0 to another user / greeter -> reverts to fallback strip and routes touches to fallback.
+    let other_uid = my_uid.saturating_add(1);
+    std::fs::write(&seat0, format!("ACTIVE=c2\nACTIVE_UID={other_uid}\n")).unwrap();
+    std::fs::write(
+        sessions.join("c1"),
+        format!("UID={my_uid}\nSEAT=seat0\nSTATE=online\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        sessions.join("c2"),
+        format!("UID={other_uid}\nSEAT=seat0\nSTATE=active\n"),
+    )
+    .unwrap();
+    engine.enforce_seat_authorization(0, t0 + Duration::from_millis(300));
+    assert!(sim.lock().unwrap().logical_rgba() == fallback_rgba.as_slice());
+    assert!(!client.is_disconnected());
+
+    sim.lock()
+        .unwrap()
+        .push_logical_touch(0, TouchPhase::Down, 89.0, 30.0, 100);
+    sim.lock()
+        .unwrap()
+        .push_logical_touch(0, TouchPhase::Up, 89.0, 30.0, 110);
+    engine.step(t0 + Duration::from_millis(310));
+    assert_eq!(
+        sim.lock().unwrap().key_log(),
+        &[LoggedKeyEvent {
+            key: KeyCode::Esc,
+            action: KeyAction::Tap,
+        }]
+    );
+
+    // Switch seat0 back to original user -> restores client frame automatically.
+    std::fs::write(&seat0, format!("ACTIVE=c1\nACTIVE_UID={my_uid}\n")).unwrap();
+    std::fs::write(
+        sessions.join("c1"),
+        format!("UID={my_uid}\nSEAT=seat0\nSTATE=active\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        sessions.join("c2"),
+        format!("UID={other_uid}\nSEAT=seat0\nSTATE=online\n"),
+    )
+    .unwrap();
+    engine.enforce_seat_authorization(0, t0 + Duration::from_millis(600));
+    assert!(sim.lock().unwrap().logical_rgba() == client_rgba.as_slice());
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_file(&sock);
+}
+
+#[test]
+fn software_oled_blanking_works_without_sysfs_backlight() {
+    let sock =
+        std::env::temp_dir().join(format!("pleamar-dfrd-sw-blank-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&sock);
+    let sim = Arc::new(Mutex::new(
+        SimulatorBackend::new(SimulatorConfig::default()).unwrap(),
+    ));
+    let mut engine = DaemonEngine::new(
+        DaemonConfig {
+            socket_path: sock.clone(),
+            oled_power: OledPowerConfig {
+                dim_after: Duration::from_secs(5),
+                fade_duration: Duration::from_millis(500),
+                blank_after: Duration::from_secs(10),
+                dim_brightness: 0.2,
+                active_brightness: 1.0,
+            },
+            pixel_shift: PixelShiftConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            touchbar_variant: Some(TouchbarVariant::T2NoEsc),
+            ..Default::default()
+        },
+        Box::new(SharedSim(sim.clone())),
+        Box::new(SharedSim(sim.clone())),
+        None,
+        Box::new(SharedSim(sim.clone())),
+    )
+    .unwrap();
+    let fallback_rgba = sim.lock().unwrap().logical_rgba().to_vec();
+
+    // Advance past blank_after -> software blank paints all-black OLED frame.
+    let t0 = Instant::now();
+    engine.step(t0 + Duration::from_secs(12));
+    assert!(
+        sim.lock()
+            .unwrap()
+            .logical_rgba()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| *px == [0, 0, 0, 255])
+    );
+
+    // Touch wakes OLED and restores the strip (while suppressing the waking tap).
+    sim.lock()
+        .unwrap()
+        .push_logical_touch(0, TouchPhase::Down, 89.0, 30.0, 100);
+    sim.lock()
+        .unwrap()
+        .push_logical_touch(0, TouchPhase::Up, 89.0, 30.0, 110);
+    engine.step(t0 + Duration::from_secs(13));
+    assert_eq!(sim.lock().unwrap().logical_rgba(), fallback_rgba.as_slice());
+    assert!(sim.lock().unwrap().key_log().is_empty());
+
+    let _ = std::fs::remove_file(&sock);
+}
+
+#[test]
+fn snapshot_client_does_not_steal_touches_from_active_session() {
+    let sock = std::env::temp_dir().join(format!(
+        "pleamar-dfrd-snap-focus-{}.sock",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&sock);
+    let geom = DisplayGeometry::macbook_intel_2170x60();
+    let sim = Arc::new(Mutex::new(
+        SimulatorBackend::new(SimulatorConfig {
+            geometry: geom,
+            ..Default::default()
+        })
+        .unwrap(),
+    ));
+    let mut engine = DaemonEngine::new(
+        DaemonConfig {
+            socket_path: sock.clone(),
+            adaptive_brightness: false,
+            pixel_shift: PixelShiftConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            touchbar_variant: Some(TouchbarVariant::T2NoEsc),
+            ..Default::default()
+        },
+        Box::new(SharedSim(sim.clone())),
+        Box::new(SharedSim(sim.clone())),
+        None,
+        Box::new(SharedSim(sim.clone())),
+    )
+    .unwrap();
+
+    let t0 = Instant::now();
+    let client = std::thread::scope(|s| {
+        let h = s.spawn(|| IpcClient::connect(&sock).unwrap());
+        while !h.is_finished() {
+            engine.step(t0);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        h.join().unwrap()
+    });
+    client.apply_config(&UserConfig::default()).unwrap();
+    for _ in 0..10 {
+        engine.step(t0);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    // Open a raw socket (simulating a snapshot tool between connect() and RequestSnapshot).
+    let mut snap_sock = UnixStream::connect(&sock).unwrap();
+    engine.step(t0 + Duration::from_millis(5));
+    // Read Hello from snap_sock.
+    let mut hello_hdr = [0u8; 4];
+    std::io::Read::read_exact(&mut snap_sock, &mut hello_hdr).unwrap();
+    let hello_len = u32::from_le_bytes(hello_hdr) as usize;
+    let mut hello_body = vec![0u8; hello_len];
+    std::io::Read::read_exact(&mut snap_sock, &mut hello_body).unwrap();
+
+    // Touch arrives while unpromoted snap_sock is connected -> active client MUST still receive it!
+    sim.lock()
+        .unwrap()
+        .push_logical_touch(0, TouchPhase::Down, 120.0, 30.0, 50);
+    engine.step(t0 + Duration::from_millis(10));
+    let mut touch_rx = IpcTouch(client.clone());
+    let mut got = Vec::new();
+    for _ in 0..15 {
+        let _ = touch_rx.poll_events(&mut got);
+        if !got.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].phase, TouchPhase::Down);
+
+    // Send RequestSnapshot (tag=7, length=1) and close cleanly.
+    snap_sock.write_all(&[1, 0, 0, 0, 7]).unwrap();
+    engine.step(t0 + Duration::from_millis(15));
+    drop(snap_sock);
+
+    let _ = std::fs::remove_file(&sock);
 }
