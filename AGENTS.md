@@ -6,8 +6,6 @@ Repository guidance for coding agents working in `pleamar-dfr`.
 
 `pleamar-dfr` is a Rust (edition 2024, `GPL-3.0-or-later`) privilege-separated MacBook Touch Bar runtime for Linux (Intel T1, Intel T2, Apple Silicon Asahi) powered by `k4ditano/pleamar` over direct DRM/KMS scanout.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design and [PROGRESS.md](PROGRESS.md) / [PLAN.md](PLAN.md) for project status.
-
 ### Workspace Crates
 
 - `crates/pleamar-dfr-hal`: Hardware abstraction traits (`DisplayBackend`, `TouchInputBackend`, `BacklightBackend`, `KeyEmitter`), geometry/rotation, pixel shift, PNG encoder, and `SimulatorBackend`. **Zero external crate dependencies.**
@@ -60,12 +58,11 @@ cargo run -p pleamar-dfr -- --check-config
 - **Compile-time embedded assets**:
   - `crates/pleamar-dfr/src/skill.rs` embeds `skill/SKILL.md`, `docs/authoring-plm.md`, and `docs/hardware-setup.md` via `include_str!`.
   - `crates/pleamar-dfr-setup/src/main.rs` embeds `systemd/*`, `themes/default/*`, `LICENSE`, and `NOTICE` via `include_bytes!`.
-- **User & AI documentation**: Whenever changes affect user-facing behavior in `pleamar-dfr`, `pleamar-dfrd`, or `pleamar-dfr-setup`—such as CLI flags, environment variables, daemon/IPC lifecycle behavior, `.plm`/Luau capabilities, hardware support, or install/upgrade steps—update the relevant documentation (`README.md`, `docs/hardware-setup.md`, `docs/authoring-plm.md`, `skill/SKILL.md`, and `ARCHITECTURE.md` for design changes) so users and AI agents (via `--docs` and `--install-skill`) have accurate, up-to-date guidance.
+- **User & AI documentation**: Whenever changes affect user-facing behavior in `pleamar-dfr`, `pleamar-dfrd`, or `pleamar-dfr-setup`—such as CLI flags, environment variables, daemon/IPC lifecycle behavior, `.plm`/Luau capabilities, hardware support, or install/upgrade steps—update the relevant documentation (`README.md`, `docs/hardware-setup.md`, `docs/authoring-plm.md`, and `skill/SKILL.md`) so users and AI agents (via `--docs` and `--install-skill`) have accurate, up-to-date guidance.
 - **Config schema & CLI**: Any changes to `config.toml` keys, defaults, or clamping bounds must stay aligned across `config` parsing/validation, `pleamar-dfr --init-config` / `config get|set`, IPC `ApplyConfig`, `docs/hardware-setup.md`, and `skill/SKILL.md`.
 - **Packaging**: Adding/renaming binaries, units, udev rules, docs, or theme files requires updating `crates/pleamar-dfr/Cargo.toml` (`deb`/`generate-rpm`), `crates/pleamar-dfr-setup/src/main.rs`, `.github/workflows/release.yml`, `packaging/`, and `flake.nix`.
 
 ## Conventions & Scope
 
 - **Do not confuse `pleamar-dfr` with desktop `pleamar`**: `skill/SKILL.md` is the end-user Touch Bar authoring skill installed by `pleamar-dfr --install-skill`. Touch Bar scenes (`2170x60`/`2008x64`, `#000000`, `dfr_action`, `fn_held`) are separate from Wayland desktop shells under `~/.config/pleamar/`.
-- **Licensing**: Code here is `GPL-3.0-or-later`. Upstream `k4ditano/pleamar` is `BSD-3-Clause` and `tiny-dfr` is `MIT`/`Apache-2.0`—do not copy upstream code without respecting [NOTICE](NOTICE) and [LICENSING.md](LICENSING.md).
-- **Session tracking**: Only update `PROGRESS.md` when completing or advancing tracked milestones/hardware test status, or when asked.
+- **Licensing**: Code here is `GPL-3.0-or-later`. Upstream `k4ditano/pleamar` is `BSD-3-Clause` and `tiny-dfr` is `MIT`/`Apache-2.0`—do not copy upstream code without respecting [NOTICE](NOTICE) and [LICENSE](LICENSE).

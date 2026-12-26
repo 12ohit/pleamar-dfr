@@ -2,6 +2,8 @@
 
 `pleamar-dfr` supports MacBook Touch Bar hardware across **Apple Silicon (Asahi Linux)**, **Intel T2 (`t2linux`)**, and **Intel T1 (2016–2017)** via Linux DRM/KMS (`appletbdrm` / `adp`), `evdev` multitouch, `/sys/class/backlight`, and `/dev/uinput`.
 
+> **Hardware Testing Status (Help Wanted):** **Intel T2** is tested and working on hardware, while **Apple Silicon (Asahi M1/M2)** and **Intel T1** support are implemented from kernel interfaces and **remain untested on physical hardware**. If you test on M1/M2, T1, or T2, please report bugs or test results at [github.com/12ohit/pleamar-dfr/issues](https://github.com/12ohit/pleamar-dfr/issues) to help stabilize `pleamar-dfr`.
+
 > **Conflict Notice:** If you previously installed `tiny-dfr` (or another Touch Bar daemon), disable it first so only one daemon claims DRM master and grabs the Touch Bar `evdev` device:
 > ```bash
 > sudo systemctl disable --now tiny-dfr

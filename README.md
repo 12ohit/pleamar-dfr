@@ -4,7 +4,7 @@ A Rust-based, deeply customizable MacBook Touch Bar runtime for Linux (Intel T1,
 
 Most Touch Bar tools limit you to a static row of predefined keys. Because `pleamar-dfr` embeds the full **Pleamar** engine, your Touch Bar is a live, GPU-rendered declarative scene with endless room for customization—from a minimal `Esc + F1–F12` strip to multi-layer dashboards, reactive animations, custom shaders, and app-aware controls.
 
-> **Status:** Milestones `M0`–`M8` complete, licensed under **GPL-3.0-or-later**. Hardware testing on Apple Silicon M1/M2, Intel T2, and Intel T1 machines is tracked in [PROGRESS.md](PROGRESS.md).
+> **Help Wanted — Testers & Contributors Welcome:** `pleamar-dfr` is in active stabilization under **GPL-3.0-or-later**. It is currently verified on **Intel T2**, while **Apple Silicon (M1/M2 Asahi)** and **Intel T1** support are implemented but **untested on physical hardware**. I need more users to test across MacBook models and distros, report bugs, and contribute—see [Hardware Support & Contributing](#hardware-support--contributing).
 
 ![Default Touch Bar Main Layer (Esc + Media Controls)](docs/assets/default-media-preview.png)
 ![Default Touch Bar Function Layer (Fn held: Esc + F1–F12)](docs/assets/default-preview.png)
@@ -36,6 +36,19 @@ See [docs/authoring-plm.md](docs/authoring-plm.md) and [docs/hardware-setup.md](
 - **`pleamar-dfr-ipc`** — Shared frame/event/control protocol over Unix socket between `pleamar-dfrd` and `pleamar-dfr`.
 - **`pleamar-dfrd`** — Privileged hardware daemon (holds DRM master, `evdev`, `uinput`, OLED pixel shift & idle dimming/blanking, and a minimal TTY/greeter fallback strip).
 - **`pleamar-dfr`** — User-session daemon loading `~/.config/pleamar-dfr/*.plm` with PipeWire, MPRIS, and Wayland/X11 desktop integrations, shipping with a familiar `tiny-dfr`-inspired default layout.
+
+## Hardware Support & Contributing
+
+| Target | Drivers | Status |
+| :--- | :--- | :--- |
+| **Intel T2 (2018–2020)** | `appletbdrm` (`apple_bce`), `hid_appletb_kbd`, `hid_appletb_bl` | **Working** (tested on hardware, including suspend/resume recovery) |
+| **Apple Silicon (M1/M2 Asahi)** | `adp` DRM, `apple_z2` touch, sysfs backlight | **Untested on hardware** |
+| **Intel T1 (2016–2017)** | Out-of-tree `appletbdrm` / `t1-touchbar` / `ibridge-switcher` | **Untested on hardware** |
+
+`pleamar-dfr` needs real-world testing and community feedback to become rock-solid across all Touch Bar MacBooks and Linux setups. If you'd like to help:
+- **Test on your MacBook** (especially **Asahi M1/M2**, **Intel T1**, or additional **Intel T2** models/distros) and share whether display, touch, `Fn` switching, backlight, and suspend/resume work.
+- **Report bugs** on [GitHub Issues](https://github.com/12ohit/pleamar-dfr/issues) with your MacBook model, kernel/distro, and logs from `journalctl -u pleamar-dfrd -b`, `journalctl --user -u pleamar-dfr -b`, and `dmesg | grep -iE 'appletbdrm|adp|bce|ibridge'`.
+- **Contribute** fixes, packaging improvements, desktop integrations, or themes via pull requests.
 
 ## Quickstart & Installation
 
@@ -115,9 +128,5 @@ cargo test --workspace
 - [docs/hardware-setup.md](docs/hardware-setup.md) — Hardware setup, `config.toml` reference, CLI flags, environment variables, and troubleshooting (Asahi M1/M2, `t2linux`, Intel T1)
 - [docs/authoring-plm.md](docs/authoring-plm.md) — `.plm` Touch Bar authoring guide (dimensions, OLED tokens, gestures, `dfr_action`, Luau API)
 - [skill/SKILL.md](skill/SKILL.md) — AI coding agent skill for Touch Bar customization (installed via `pleamar-dfr --install-skill`)
-- [PLAN.md](PLAN.md) — Milestone plan (`M0`–`M7`)
-- [ARCHITECTURE.md](ARCHITECTURE.md) — Technical architecture and Pleamar integration design
-- [PROGRESS.md](PROGRESS.md) — Current implementation status and session log
 - [LICENSE](LICENSE) — GNU General Public License v3.0 (`GPL-3.0-or-later`)
 - [NOTICE](NOTICE) — Third-party attributions (`k4ditano/pleamar` BSD-3-Clause, `AsahiLinux/tiny-dfr`, and crate dependencies)
-- [LICENSING.md](LICENSING.md) — Licensing analysis and upstream compatibility notes
