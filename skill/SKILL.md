@@ -42,7 +42,7 @@ After every edit to a `.plm` scene, run `pleamar-dfr --check <path>`.
 
 Saving `~/.config/pleamar-dfr/touchbar.plm` or `touchbar.luau` hot-reloads the running user daemon automatically.
 
-`pleamar-dfr` and `pleamar-dfrd` also load layered TOML runtime configuration (hot-reloaded every `500ms` with last-known-good fallback on parse errors):
+`pleamar-dfr` and `pleamar-dfrd` also load layered TOML runtime configuration (hot-reloaded automatically via `inotify` with last-known-good fallback on parse errors):
 1. User config: `$XDG_CONFIG_HOME/pleamar-dfr/config.toml` (default `~/.config/pleamar-dfr/config.toml`, synced over IPC when logged in)
 2. System/TTY fallback config: `/etc/pleamar-dfr/config.toml` (used by `pleamar-dfrd` when no user session is connected)
 3. Built-in defaults

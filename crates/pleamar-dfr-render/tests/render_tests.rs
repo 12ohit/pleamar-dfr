@@ -201,3 +201,29 @@ fn safe_area_facts_reflect_pixel_shift_state() {
         ]
     );
 }
+
+#[test]
+fn render_shutdown_wakes_immediately_on_notify_or_missed_token() {
+    use pleamar_dfr_render::RenderShutdown;
+    use std::time::{Duration, Instant};
+
+    let sig = RenderShutdown::new();
+    let tok = sig.event_token();
+    sig.notify_event();
+    // Already advanced past `tok`, so wait returns immediately without blocking.
+    let start = Instant::now();
+    sig.wait_for_event_since(tok, Some(Duration::from_secs(5)));
+    assert!(start.elapsed() < Duration::from_millis(200));
+
+    let tok2 = sig.event_token();
+    let waiter_sig = sig.clone();
+    let start2 = Instant::now();
+    let h = std::thread::spawn(move || {
+        waiter_sig.wait_for_event_since(tok2, None);
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    sig.trigger();
+    h.join().unwrap();
+    assert!(start2.elapsed() < Duration::from_secs(1));
+    assert!(sig.is_triggered());
+}

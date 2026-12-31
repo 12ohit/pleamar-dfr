@@ -14,12 +14,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+type WakeHook = Arc<dyn Fn() + Send + Sync>;
+
 struct IpcSharedState {
     touches: Mutex<VecDeque<TouchEvent>>,
     power: Mutex<(f32, bool)>,
     fn_held: AtomicBool,
     fn_pending: Mutex<Option<bool>>,
     disconnected: AtomicBool,
+    wake_hook: Mutex<Option<WakeHook>>,
+}
+
+impl IpcSharedState {
+    fn notify_wake(&self) {
+        if let Ok(guard) = self.wake_hook.lock()
+            && let Some(hook) = guard.as_ref()
+        {
+            hook();
+        }
+    }
 }
 
 /// Connected client session to `pleamar-dfrd`, exposing HAL trait adapters.
@@ -73,6 +86,7 @@ impl IpcClient {
             fn_held: AtomicBool::new(false),
             fn_pending: Mutex::new(None),
             disconnected: AtomicBool::new(false),
+            wake_hook: Mutex::new(None),
         });
 
         let rx_state = state.clone();
@@ -85,6 +99,7 @@ impl IpcClient {
                             if let Ok(mut q) = rx_state.touches.lock() {
                                 q.push_back(ev);
                             }
+                            rx_state.notify_wake();
                         }
                         Ok(DaemonMessage::PowerState {
                             brightness,
@@ -101,6 +116,7 @@ impl IpcClient {
                             if let Ok(mut pending) = rx_state.fn_pending.lock() {
                                 *pending = Some(held);
                             }
+                            rx_state.notify_wake();
                         }
                         Ok(
                             DaemonMessage::Hello { .. }
@@ -109,6 +125,7 @@ impl IpcClient {
                         ) => {}
                         Err(_) => {
                             rx_state.disconnected.store(true, Ordering::Release);
+                            rx_state.notify_wake();
                             break;
                         }
                     }
@@ -162,6 +179,46 @@ impl IpcClient {
     /// Sends validated user configuration to `pleamar-dfrd` over IPC.
     pub fn apply_config(&self, config: &UserConfig) -> Result<()> {
         self.send(&ClientMessage::ApplyConfig(config.clone()))
+    }
+
+    /// Registers a callback invoked immediately when touch input, `Fn` state,
+    /// or socket disconnection arrives on the background IPC reader thread.
+    pub fn set_wake_hook(&self, hook: WakeHook) {
+        if let Ok(mut guard) = self.state.wake_hook.lock() {
+            *guard = Some(hook);
+        }
+        let has_pending = self.is_disconnected()
+            || self.state.touches.lock().is_ok_and(|q| !q.is_empty())
+            || self.state.fn_pending.lock().is_ok_and(|p| p.is_some());
+        if has_pending {
+            self.state.notify_wake();
+        }
+    }
+
+    /// Sends a borrowed pixel frame directly to `pleamar-dfrd` without cloning `frame.data`.
+    pub fn send_frame(&self, frame: FrameSlice<'_>) -> Result<()> {
+        if self.is_disconnected() {
+            return Err(IpcError::Disconnected);
+        }
+        let mut guard = self
+            .writer
+            .lock()
+            .map_err(|_| IpcError::Io("ipc writer lock poisoned".into()))?;
+        if let Err(err) = ClientMessage::write_frame_to(
+            &mut *guard,
+            frame.width,
+            frame.height,
+            frame.format,
+            frame.dirty_rect,
+            frame.data,
+        ) {
+            if err == IpcError::Disconnected {
+                self.state.disconnected.store(true, Ordering::Release);
+                self.state.notify_wake();
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 
     fn send(&self, msg: &ClientMessage) -> Result<()> {
@@ -229,15 +286,7 @@ impl DisplayBackend for IpcDisplay {
     }
 
     fn present_frame(&mut self, frame: FrameSlice<'_>) -> pleamar_dfr_hal::Result<()> {
-        self.0
-            .send(&ClientMessage::SubmitFrame {
-                width: frame.width,
-                height: frame.height,
-                format: frame.format,
-                dirty_rect: frame.dirty_rect,
-                pixels: frame.data.to_vec(),
-            })
-            .map_err(HalError::from)
+        self.0.send_frame(frame).map_err(HalError::from)
     }
 }
 

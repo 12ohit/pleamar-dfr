@@ -16,7 +16,11 @@ use pleamar_dfr_ipc::{
     IpcClient, IpcDisplay, IpcKeys, IpcTouch, request_snapshot, resolve_socket_path,
 };
 use pleamar_dfr_render::{RenderConfig, RenderShutdown, print_grammar, run_scene, validate_scene};
+use std::collections::HashSet;
+use std::ffi::CString;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -301,24 +305,28 @@ fn main() {
         Arc::new(Mutex::new(Box::new(IpcKeys(client.clone()))));
 
     let shutdown = RenderShutdown::new();
-    let monitor_shutdown = shutdown.clone();
-    let monitor_client = client.clone();
-    let monitor_socket = socket_path.clone();
-    let _ = std::thread::Builder::new()
-        .name("dfr-ipc-watch".into())
-        .spawn(move || {
-            while !monitor_shutdown.is_triggered() {
-                if monitor_client.is_disconnected() {
-                    eprintln!(
-                        "pleamar-dfr: lost IPC connection to {}",
-                        monitor_socket.display()
-                    );
-                    monitor_shutdown.trigger();
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
+    let config_stop_fd = create_eventfd();
+    let hook_client = client.clone();
+    let hook_shutdown = shutdown.clone();
+    let hook_socket = socket_path;
+    let hook_stop_fd = config_stop_fd.as_ref().map(|fd| fd.as_raw_fd());
+    let disconnected_logged = Arc::new(AtomicBool::new(false));
+    client.set_wake_hook(Arc::new(move || {
+        if hook_client.is_disconnected() {
+            if !disconnected_logged.swap(true, Ordering::AcqRel) {
+                eprintln!(
+                    "pleamar-dfr: lost IPC connection to {}",
+                    hook_socket.display()
+                );
             }
-        });
+            if let Some(fd) = hook_stop_fd {
+                signal_eventfd(fd);
+            }
+            hook_shutdown.trigger();
+        } else {
+            hook_shutdown.notify_event();
+        }
+    }));
 
     let pending_pixel_shift: Arc<Mutex<Option<PixelShiftSettings>>> = Arc::new(Mutex::new(None));
     spawn_config_watcher(
@@ -327,6 +335,7 @@ fn main() {
         initial_cfg.clone(),
         pending_pixel_shift.clone(),
         shutdown.clone(),
+        config_stop_fd,
     );
 
     let mut cfg = RenderConfig::new(scene_path);
@@ -334,6 +343,7 @@ fn main() {
     cfg.seconds = seconds;
     cfg.reduced_motion = reduced_motion;
     cfg.no_permissions = no_permissions;
+    cfg.event_driven = true;
     cfg.touchbar_variant = Some(client.touchbar_variant());
     cfg.pixel_shift = initial_cfg.pixel_shift;
     cfg.pixel_shift_source = Some(Arc::new(move || {
@@ -396,57 +406,198 @@ impl FileStamp {
     }
 }
 
+fn create_eventfd() -> Option<Arc<OwnedFd>> {
+    let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+    if fd < 0 {
+        None
+    } else {
+        Some(Arc::new(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+}
+
+fn signal_eventfd(fd: RawFd) {
+    let val: u64 = 1;
+    let _ = unsafe { libc::write(fd, (&raw const val).cast::<libc::c_void>(), 8) };
+}
+
+fn add_inotify_watch(inotify_fd: RawFd, dir: &Path, watched: &mut HashSet<PathBuf>) {
+    if watched.contains(dir) || !dir.is_dir() {
+        return;
+    }
+    let Some(bytes) = dir.to_str().and_then(|s| CString::new(s).ok()) else {
+        return;
+    };
+    let mask = libc::IN_CLOSE_WRITE
+        | libc::IN_MOVED_TO
+        | libc::IN_CREATE
+        | libc::IN_DELETE
+        | libc::IN_MOVED_FROM
+        | libc::IN_DELETE_SELF
+        | libc::IN_MOVE_SELF;
+    let wd = unsafe { libc::inotify_add_watch(inotify_fd, bytes.as_ptr(), mask) };
+    if wd >= 0 {
+        watched.insert(dir.to_path_buf());
+    }
+}
+
+fn register_config_watches(
+    inotify_fd: RawFd,
+    sys_path: &Path,
+    user_path: Option<&Path>,
+    watched: &mut HashSet<PathBuf>,
+) {
+    for cfg in std::iter::once(sys_path).chain(user_path) {
+        if let Some(parent) = cfg.parent() {
+            add_inotify_watch(inotify_fd, parent, watched);
+            if let Some(grandparent) = parent.parent() {
+                add_inotify_watch(inotify_fd, grandparent, watched);
+            }
+        }
+    }
+}
+
+fn drain_inotify(inotify_fd: RawFd) {
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = unsafe {
+            libc::read(
+                inotify_fd,
+                buf.as_mut_ptr().cast::<libc::c_void>(),
+                buf.len(),
+            )
+        };
+        if n <= 0 {
+            break;
+        }
+    }
+}
+
+struct ConfigWatchState {
+    sys_path: PathBuf,
+    user_path: Option<PathBuf>,
+    prev_sys: FileStamp,
+    prev_user: Option<FileStamp>,
+    last_good: UserConfig,
+    client: Arc<IpcClient>,
+    pending_pixel_shift: Arc<Mutex<Option<PixelShiftSettings>>>,
+    shutdown: RenderShutdown,
+}
+
+impl ConfigWatchState {
+    fn reload_if_changed(&mut self) {
+        let cur_sys = FileStamp::of(&self.sys_path);
+        let cur_user = self.user_path.as_deref().map(FileStamp::of);
+        if cur_sys == self.prev_sys && cur_user == self.prev_user {
+            return;
+        }
+        self.prev_sys = cur_sys;
+        self.prev_user = cur_user;
+
+        match load_layered_config(Some(&self.sys_path), self.user_path.as_deref()) {
+            Ok(loaded) => {
+                if loaded.config != self.last_good {
+                    for w in &loaded.warnings {
+                        eprintln!("pleamar-dfr: config warning: {w}");
+                    }
+                    if let Err(err) = self.client.apply_config(&loaded.config) {
+                        eprintln!("pleamar-dfr: failed to reload config: {err}");
+                    } else {
+                        if loaded.config.pixel_shift != self.last_good.pixel_shift
+                            && let Ok(mut pending) = self.pending_pixel_shift.lock()
+                        {
+                            *pending = Some(loaded.config.pixel_shift.clone());
+                            self.shutdown.notify_event();
+                        }
+                        self.last_good = loaded.config;
+                    }
+                }
+            }
+            Err(err) => {
+                eprintln!("pleamar-dfr: config reload error (keeping last-known-good): {err}");
+            }
+        }
+    }
+}
+
 fn spawn_config_watcher(
     user_path: Option<PathBuf>,
     client: Arc<IpcClient>,
-    mut last_good: UserConfig,
+    last_good: UserConfig,
     pending_pixel_shift: Arc<Mutex<Option<PixelShiftSettings>>>,
     shutdown: RenderShutdown,
+    stop_fd: Option<Arc<OwnedFd>>,
 ) {
     let sys_path = PathBuf::from(DEFAULT_SYSTEM_CONFIG_PATH);
-    let mut prev_sys = FileStamp::of(&sys_path);
-    let mut prev_user = user_path.as_deref().map(FileStamp::of);
+    let mut state = ConfigWatchState {
+        prev_sys: FileStamp::of(&sys_path),
+        prev_user: user_path.as_deref().map(FileStamp::of),
+        sys_path,
+        user_path,
+        last_good,
+        client,
+        pending_pixel_shift,
+        shutdown,
+    };
 
     let _ = std::thread::Builder::new()
         .name("dfr-config-watch".into())
         .spawn(move || {
-            while !shutdown.is_triggered() {
+            let inotify_raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+            if inotify_raw >= 0 {
+                let inotify_fd = unsafe { OwnedFd::from_raw_fd(inotify_raw) };
+                let mut watched = HashSet::new();
+                register_config_watches(
+                    inotify_fd.as_raw_fd(),
+                    &state.sys_path,
+                    state.user_path.as_deref(),
+                    &mut watched,
+                );
+                while !state.shutdown.is_triggered() && !state.client.is_disconnected() {
+                    let mut fds = [
+                        libc::pollfd {
+                            fd: inotify_fd.as_raw_fd(),
+                            events: libc::POLLIN,
+                            revents: 0,
+                        },
+                        libc::pollfd {
+                            fd: stop_fd.as_ref().map_or(-1, |fd| fd.as_raw_fd()),
+                            events: libc::POLLIN,
+                            revents: 0,
+                        },
+                    ];
+                    let nfds = if stop_fd.is_some() { 2 } else { 1 };
+                    let timeout_ms = if stop_fd.is_some() { -1 } else { 2000 };
+                    let rc = unsafe { libc::poll(fds.as_mut_ptr(), nfds, timeout_ms) };
+                    if rc < 0 {
+                        let err = std::io::Error::last_os_error();
+                        if err.kind() == std::io::ErrorKind::Interrupted {
+                            continue;
+                        }
+                        break;
+                    }
+                    if state.shutdown.is_triggered() || state.client.is_disconnected() {
+                        break;
+                    }
+                    if (fds[0].revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0 {
+                        drain_inotify(inotify_fd.as_raw_fd());
+                        register_config_watches(
+                            inotify_fd.as_raw_fd(),
+                            &state.sys_path,
+                            state.user_path.as_deref(),
+                            &mut watched,
+                        );
+                        state.reload_if_changed();
+                    }
+                }
+                return;
+            }
+
+            while !state.shutdown.is_triggered() {
                 std::thread::sleep(Duration::from_millis(500));
-                if shutdown.is_triggered() || client.is_disconnected() {
+                if state.shutdown.is_triggered() || state.client.is_disconnected() {
                     break;
                 }
-                let cur_sys = FileStamp::of(&sys_path);
-                let cur_user = user_path.as_deref().map(FileStamp::of);
-                if cur_sys == prev_sys && cur_user == prev_user {
-                    continue;
-                }
-                prev_sys = cur_sys;
-                prev_user = cur_user;
-
-                match load_layered_config(Some(&sys_path), user_path.as_deref()) {
-                    Ok(loaded) => {
-                        if loaded.config != last_good {
-                            for w in &loaded.warnings {
-                                eprintln!("pleamar-dfr: config warning: {w}");
-                            }
-                            if let Err(err) = client.apply_config(&loaded.config) {
-                                eprintln!("pleamar-dfr: failed to reload config: {err}");
-                            } else {
-                                if loaded.config.pixel_shift != last_good.pixel_shift
-                                    && let Ok(mut pending) = pending_pixel_shift.lock()
-                                {
-                                    *pending = Some(loaded.config.pixel_shift.clone());
-                                }
-                                last_good = loaded.config;
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        eprintln!(
-                            "pleamar-dfr: config reload error (keeping last-known-good): {err}"
-                        );
-                    }
-                }
+                state.reload_if_changed();
             }
         });
 }

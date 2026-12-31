@@ -1029,3 +1029,42 @@ fn evdev_2d_digitizer_preserves_y_across_up_when_kernel_omits_unchanged_y() {
     assert_eq!(out[2].phase, TouchPhase::Down);
     assert!((out[2].norm_x - 0.6).abs() < 1e-4);
 }
+
+#[test]
+fn oled_power_manager_next_tick_in_tracks_dim_fade_and_blank() {
+    let t0 = Instant::now();
+    let mut pm = OledPowerManager::new(
+        OledPowerConfig {
+            dim_after: Duration::from_secs(45),
+            fade_duration: Duration::from_millis(1500),
+            blank_after: Duration::from_secs(60),
+            dim_brightness: 0.15,
+            active_brightness: 1.0,
+        },
+        t0,
+    );
+    assert_eq!(
+        pm.next_tick_in(t0 + Duration::from_secs(10)),
+        Some(Duration::from_secs(35))
+    );
+    assert_eq!(
+        pm.next_tick_in(t0 + Duration::from_secs(45) + Duration::from_millis(200)),
+        Some(Duration::from_millis(16))
+    );
+    let mut sim =
+        pleamar_dfr_hal::SimulatorBackend::new(pleamar_dfr_hal::SimulatorConfig::default())
+            .unwrap();
+    // Still in Active state before tick() transitions to Dimmed: next_tick_in asks for immediate tick.
+    assert_eq!(
+        pm.next_tick_in(t0 + Duration::from_secs(47)),
+        Some(Duration::ZERO)
+    );
+    pm.tick(t0 + Duration::from_secs(47), &mut sim).unwrap();
+    assert_eq!(
+        pm.next_tick_in(t0 + Duration::from_secs(47)),
+        Some(Duration::from_secs(13))
+    );
+
+    pm.tick(t0 + Duration::from_secs(60), &mut sim).unwrap();
+    assert_eq!(pm.next_tick_in(t0 + Duration::from_secs(70)), None);
+}

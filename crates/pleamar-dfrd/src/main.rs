@@ -12,9 +12,10 @@ use pleamar_dfr_hw::{
     detect_touchbar_variant, discover_primary_backlight_dir,
 };
 use pleamar_dfr_ipc::resolve_socket_path;
-use pleamar_dfrd::{DaemonConfig, DaemonEngine, spawn_system_power_listener};
+use pleamar_dfrd::{DaemonConfig, DaemonEngine, spawn_system_power_listener_with_wake};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -267,17 +268,30 @@ fn main() {
         eprintln!("pleamar-dfrd: failed to start IPC daemon: {e}");
         std::process::exit(1);
     });
-    if !simulator_mode {
-        engine.set_power_receiver(spawn_system_power_listener());
+    let mut wake_fds: Vec<RawFd> = Vec::new();
+    let _power_wake_fd = if !simulator_mode {
+        let pfd = create_eventfd();
+        let wake_cb: Option<Arc<dyn Fn() + Send + Sync>> = pfd.as_ref().map(|fd| {
+            let raw = fd.as_raw_fd();
+            wake_fds.push(raw);
+            Arc::new(move || signal_eventfd(raw)) as Arc<dyn Fn() + Send + Sync>
+        });
+        engine.set_power_receiver(spawn_system_power_listener_with_wake(wake_cb));
         if let Ok(kbd) = KeyboardMonitor::open_with_options(watch_pointer) {
             for (path, name) in kbd.devices() {
                 println!("pleamar-dfrd · input {} ({:?})", path.display(), name);
             }
             engine.set_keyboard_monitor(kbd);
         }
-    }
+        pfd
+    } else {
+        None
+    };
 
-    let stop = install_signal_handler();
+    let (stop_flag, _signal_fd) = install_signal_handler();
+    if let Some(fd) = _signal_fd.as_ref() {
+        wake_fds.push(fd.as_raw_fd());
+    }
     println!(
         "pleamar-dfrd · listening on {} (variant={} via {}, esc={})",
         engine.socket_path().display(),
@@ -289,7 +303,7 @@ fn main() {
             "virtual"
         }
     );
-    engine.run(&stop);
+    engine.run_with_wakeup(|| stop_flag.load(Ordering::Acquire), &wake_fds);
 }
 
 fn parse_orientation_arg(arg: Option<String>, flag: &str) -> Orientation {
@@ -312,26 +326,38 @@ fn parse_orientation_arg(arg: Option<String>, flag: &str) -> Orientation {
         })
 }
 
-fn install_signal_handler() -> Arc<AtomicBool> {
+fn create_eventfd() -> Option<OwnedFd> {
+    let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+    (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn signal_eventfd(fd: RawFd) {
+    let val: u64 = 1;
+    let _ = unsafe { libc::write(fd, (&raw const val).cast::<libc::c_void>(), 8) };
+}
+
+fn install_signal_handler() -> (&'static AtomicBool, Option<OwnedFd>) {
     static STOP: AtomicBool = AtomicBool::new(false);
+    static WAKE_FD: AtomicI32 = AtomicI32::new(-1);
+
     extern "C" fn handle(_: libc::c_int) {
         STOP.store(true, Ordering::Release);
+        let fd = WAKE_FD.load(Ordering::Acquire);
+        if fd >= 0 {
+            let val: u64 = 1;
+            let _ = unsafe { libc::write(fd, (&raw const val).cast::<libc::c_void>(), 8) };
+        }
+    }
+
+    let wake_fd = create_eventfd();
+    if let Some(fd) = wake_fd.as_ref() {
+        WAKE_FD.store(fd.as_raw_fd(), Ordering::Release);
     }
     unsafe {
         libc::signal(libc::SIGINT, handle as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, handle as *const () as libc::sighandler_t);
     }
-    let flag = Arc::new(AtomicBool::new(false));
-    let out = flag.clone();
-    let _ = std::thread::Builder::new()
-        .name("dfrd-signals".into())
-        .spawn(move || {
-            while !STOP.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            out.store(true, Ordering::Release);
-        });
-    flag
+    (&STOP, wake_fd)
 }
 
 struct BackendBundle {

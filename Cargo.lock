@@ -2254,6 +2254,7 @@ dependencies = [
 name = "pleamar-dfr"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "pleamar-dfr-hal",
  "pleamar-dfr-ipc",
  "pleamar-dfr-render",

@@ -254,4 +254,50 @@ fn snapshot_message_roundtrip() {
     let mut cur = std::io::Cursor::new(buf);
     let decoded = DaemonMessage::read_from(&mut cur).unwrap();
     assert_eq!(snap, decoded);
+
+    // Zero-copy vectored SubmitFrame matches ClientMessage::SubmitFrame wire encoding.
+    let pixels = vec![0x5Au8; 8 * 4 * 4];
+    let mut vectored_buf = Vec::new();
+    ClientMessage::write_frame_to(
+        &mut vectored_buf,
+        8,
+        4,
+        PixelFormat::Xrgb8888,
+        Some([1, 2, 3, 4]),
+        &pixels,
+    )
+    .unwrap();
+    let decoded_frame = ClientMessage::read_from(&mut Cursor::new(&vectored_buf)).unwrap();
+    assert_eq!(
+        decoded_frame,
+        ClientMessage::SubmitFrame {
+            width: 8,
+            height: 4,
+            format: PixelFormat::Xrgb8888,
+            dirty_rect: Some([1, 2, 3, 4]),
+            pixels: pixels.clone(),
+        }
+    );
+
+    vectored_buf.clear();
+    ClientMessage::write_frame_to(
+        &mut vectored_buf,
+        8,
+        4,
+        PixelFormat::Rgba8888,
+        None,
+        &pixels,
+    )
+    .unwrap();
+    let decoded_no_dirty = ClientMessage::read_from(&mut Cursor::new(&vectored_buf)).unwrap();
+    assert_eq!(
+        decoded_no_dirty,
+        ClientMessage::SubmitFrame {
+            width: 8,
+            height: 4,
+            format: PixelFormat::Rgba8888,
+            dirty_rect: None,
+            pixels,
+        }
+    );
 }

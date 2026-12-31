@@ -129,7 +129,7 @@ pub fn run_scene(
         }
     }));
 
-    let platform = DfrPlatform::new(
+    let mut platform = DfrPlatform::new(
         display,
         touch_input,
         key_emitter,
@@ -143,6 +143,7 @@ pub fn run_scene(
         config.pixel_shift_source,
         shutdown,
     );
+    platform.set_event_driven(config.event_driven);
     pleamar::provide_platform(Box::new(platform));
     pleamar::run_with(args);
     Ok(())
@@ -190,6 +191,7 @@ pub struct DfrPlatform {
     fps: u32,
     action_prefix: String,
     touch_poll_interval: Duration,
+    event_driven: bool,
     fn_state_source: Option<FnStateSource>,
     touchbar_variant: Option<TouchbarVariant>,
     pixel_shift: PixelShiftSettings,
@@ -223,12 +225,19 @@ impl DfrPlatform {
             fps: fps.clamp(1, 240),
             action_prefix,
             touch_poll_interval,
+            event_driven: false,
             fn_state_source,
             touchbar_variant,
             pixel_shift,
             pixel_shift_source,
             shutdown,
         }
+    }
+
+    /// Configures whether [`DfrPlatform::run`] blocks on [`RenderShutdown::notify_event`]
+    /// instead of sleeping `touch_poll_interval` between empty polls.
+    pub fn set_event_driven(&mut self, event_driven: bool) {
+        self.event_driven = event_driven;
     }
 }
 
@@ -318,6 +327,7 @@ impl Platform for DfrPlatform {
         let debug_touch = std::env::var_os("PLEAMAR_DFR_DEBUG_TOUCH").is_some();
 
         while !self.shutdown.is_triggered() {
+            let token = self.shutdown.event_token();
             if let Some(fn_src) = &self.fn_state_source
                 && let Some(held) = fn_src()
                 && to_render
@@ -355,7 +365,8 @@ impl Platform for DfrPlatform {
                     }
                 }
             }
-            std::thread::sleep(self.touch_poll_interval);
+            let wait = (!self.event_driven).then_some(self.touch_poll_interval);
+            self.shutdown.wait_for_event_since(token, wait);
         }
     }
 }

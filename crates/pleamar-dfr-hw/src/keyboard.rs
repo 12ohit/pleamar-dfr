@@ -609,6 +609,11 @@ impl KeyboardMonitor {
         self.fn_held
     }
 
+    /// Appends raw file descriptors for all currently watched input devices (for `poll(2)`).
+    pub fn poll_fds(&self, out: &mut Vec<RawFd>) {
+        out.extend(self.fds.iter().map(|d| d.fd.as_raw_fd()));
+    }
+
     /// Polls all watched keyboards and pointers for `KEY_FN` changes and activity.
     pub fn poll(&mut self) -> KeyboardActivity {
         let ev_size = std::mem::size_of::<RawInputEvent>();
@@ -628,21 +633,21 @@ impl KeyboardMonitor {
                     }
                     Ok(n) => {
                         let count = n / ev_size;
-                        let mut parsed = Vec::with_capacity(count);
-                        for idx in 0..count {
-                            let ev = unsafe {
+                        let mut parsed = [unsafe { std::mem::zeroed::<RawInputEvent>() }; 32];
+                        for (idx, dst) in parsed.iter_mut().enumerate().take(count) {
+                            *dst = unsafe {
                                 std::ptr::read_unaligned(
                                     buf.as_ptr().add(idx * ev_size).cast::<RawInputEvent>(),
                                 )
                             };
-                            parsed.push(ev);
                         }
+                        let batch = &parsed[..count];
                         if dev.is_keyboard {
-                            let act = dev.tracker.process_events(&parsed);
+                            let act = dev.tracker.process_events(batch);
                             combined.any_key_activity |= act.any_key_activity;
                         }
                         if dev.is_pointer {
-                            let act = KeyboardStateTracker::process_pointer_events(&parsed);
+                            let act = KeyboardStateTracker::process_pointer_events(batch);
                             combined.any_pointer_activity |= act.any_pointer_activity;
                         }
                     }

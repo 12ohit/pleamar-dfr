@@ -20,7 +20,7 @@ use pleamar_dfr_hw::{
 use pleamar_dfr_ipc::IpcError;
 use pleamar_dfr_ipc::protocol::{ClientMessage, DaemonMessage, FrameAccumulator, PROTOCOL_VERSION};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -147,6 +147,7 @@ pub struct DaemonEngine {
     recovery: RecoverySupervisor,
     sleep_rx: Option<mpsc::Receiver<bool>>,
     power_rx: Option<mpsc::Receiver<SystemPowerEvent>>,
+    power_connected: bool,
     lid_closed: bool,
     software_blanked: bool,
     cached_phys_frame: Option<Arc<Vec<u8>>>,
@@ -293,6 +294,7 @@ impl DaemonEngine {
             recovery,
             sleep_rx: None,
             power_rx: None,
+            power_connected: false,
             lid_closed: false,
             software_blanked: false,
             config,
@@ -343,6 +345,7 @@ impl DaemonEngine {
     /// ack + `LidClosed` updates).
     pub fn set_power_receiver(&mut self, rx: mpsc::Receiver<SystemPowerEvent>) {
         self.power_rx = Some(rx);
+        self.power_connected = true;
     }
 
     /// Returns whether the laptop lid is currently reported closed.
@@ -441,10 +444,160 @@ impl DaemonEngine {
 
     /// Runs the daemon event loop until `stop` becomes `true`.
     pub fn run(&mut self, stop: &Arc<AtomicBool>) {
-        while !stop.load(Ordering::Acquire) {
-            self.step(Instant::now());
-            std::thread::sleep(self.config.poll_interval);
+        self.run_with_wakeup(|| stop.load(Ordering::Acquire), &[]);
+    }
+
+    /// Runs the daemon event loop using `poll(2)` over all active hardware/IPC
+    /// descriptors plus `extra_wake_fds`, waking only on I/O events or the next
+    /// scheduled timer deadline until `should_stop()` returns `true`.
+    pub fn run_with_wakeup<F>(&mut self, should_stop: F, extra_wake_fds: &[RawFd])
+    where
+        F: Fn() -> bool,
+    {
+        let mut poll_fds: Vec<libc::pollfd> = Vec::with_capacity(16);
+        let mut kbd_fds: Vec<RawFd> = Vec::with_capacity(8);
+
+        while !should_stop() {
+            let now = Instant::now();
+            self.step(now);
+            if should_stop() {
+                break;
+            }
+
+            poll_fds.clear();
+            poll_fds.push(libc::pollfd {
+                fd: self.listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            for conn in &self.clients {
+                poll_fds.push(libc::pollfd {
+                    fd: conn.stream.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+            }
+            if let Some(touch_fd) = self.touch.event_fd() {
+                poll_fds.push(libc::pollfd {
+                    fd: touch_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+            }
+            if let Some(kbd) = self.keyboard.as_ref() {
+                kbd_fds.clear();
+                kbd.poll_fds(&mut kbd_fds);
+                for &fd in &kbd_fds {
+                    poll_fds.push(libc::pollfd {
+                        fd,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    });
+                }
+            }
+            let extra_start = poll_fds.len();
+            for &fd in extra_wake_fds {
+                if fd >= 0 {
+                    poll_fds.push(libc::pollfd {
+                        fd,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    });
+                }
+            }
+
+            let timeout_ms = match self.next_wait_duration(Instant::now()) {
+                Some(dur) => dur.as_millis().min(i32::MAX as u128) as i32,
+                None => -1,
+            };
+            let rc = unsafe {
+                libc::poll(
+                    poll_fds.as_mut_ptr(),
+                    poll_fds.len() as libc::nfds_t,
+                    timeout_ms,
+                )
+            };
+            if rc > 0 {
+                for pfd in &poll_fds[extra_start..] {
+                    if (pfd.revents & libc::POLLIN) != 0 {
+                        drain_wake_fd(pfd.fd);
+                    }
+                }
+            }
         }
+    }
+
+    fn next_wait_duration(&self, now: Instant) -> Option<Duration> {
+        let mut min_wait: Option<Duration> = None;
+        let mut consider = |d: Duration| {
+            min_wait = Some(match min_wait {
+                Some(cur) => cur.min(d),
+                None => d,
+            });
+        };
+
+        if !self.clients.is_empty()
+            && unsafe { libc::geteuid() } == 0
+            && self.config.seat0_path.is_file()
+        {
+            let elapsed = now.saturating_duration_since(self.last_seat_check);
+            consider(Duration::from_millis(500).saturating_sub(elapsed));
+        }
+
+        if let Some(lid_root) = self.config.acpi_lid_root.as_deref()
+            && lid_root.exists()
+        {
+            let interval = if self.power_connected {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_millis(500)
+            };
+            let elapsed = now.saturating_duration_since(self.last_lid_check);
+            consider(interval.saturating_sub(elapsed));
+        }
+
+        match self.recovery.state() {
+            HardwareState::Healthy => {}
+            HardwareState::Recovering { next_retry, .. } => {
+                consider(next_retry.saturating_duration_since(now));
+                return min_wait;
+            }
+            HardwareState::Suspended | HardwareState::Failed => {
+                return min_wait;
+            }
+        }
+
+        if let Some(kbd) = self.keyboard.as_ref() {
+            let interval = if kbd.needs_rescan() {
+                Duration::from_millis(250)
+            } else {
+                Duration::from_secs(2)
+            };
+            let elapsed = now.saturating_duration_since(self.last_keyboard_rescan);
+            consider(interval.saturating_sub(elapsed));
+        }
+
+        if self.backlight.as_deref().is_some_and(|b| !b.is_active()) {
+            let elapsed = now.saturating_duration_since(self.last_backlight_reopen);
+            consider(Duration::from_secs(1).saturating_sub(elapsed));
+        }
+
+        if !self.lid_closed {
+            if self.config.adaptive_brightness && !self.is_effectively_blanked() {
+                let elapsed = now.saturating_duration_since(self.last_adaptive_check);
+                consider(Duration::from_millis(500).saturating_sub(elapsed));
+            }
+            if !self.is_effectively_blanked()
+                && let Some(d) = self.pixel_shift.next_step_in(now)
+            {
+                consider(d);
+            }
+            if let Some(d) = self.oled_power.next_tick_in(now) {
+                consider(d);
+            }
+        }
+
+        min_wait
     }
 
     /// Executes a single non-blocking poll/dispatch tick (ideal for deterministic tests).
@@ -491,10 +644,21 @@ impl DaemonEngine {
         }
 
         let mut power_events = Vec::new();
+        let mut power_disconnected = false;
         if let Some(rx) = self.power_rx.as_ref() {
-            while let Ok(ev) = rx.try_recv() {
-                power_events.push(ev);
+            loop {
+                match rx.try_recv() {
+                    Ok(ev) => power_events.push(ev),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        power_disconnected = true;
+                        break;
+                    }
+                }
             }
+        }
+        if power_disconnected {
+            self.power_connected = false;
         }
         for ev in power_events {
             match ev {
@@ -515,7 +679,12 @@ impl DaemonEngine {
         let Some(lid_root) = self.config.acpi_lid_root.as_deref() else {
             return;
         };
-        if now.saturating_duration_since(self.last_lid_check) < Duration::from_millis(500) {
+        let interval = if self.power_connected {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(500)
+        };
+        if now.saturating_duration_since(self.last_lid_check) < interval {
             return;
         }
         self.last_lid_check = now;
@@ -804,7 +973,7 @@ impl DaemonEngine {
     }
 
     fn poll_adaptive_brightness(&mut self, now: Instant) {
-        if !self.config.adaptive_brightness {
+        if !self.config.adaptive_brightness || self.is_effectively_blanked() {
             return;
         }
         if now.saturating_duration_since(self.last_adaptive_check) < Duration::from_millis(500) {
@@ -1301,7 +1470,9 @@ impl DaemonEngine {
     }
 
     fn poll_seat_authorization(&mut self, now: Instant) {
-        if now.saturating_duration_since(self.last_seat_check) < Duration::from_millis(250) {
+        if self.clients.is_empty()
+            || now.saturating_duration_since(self.last_seat_check) < Duration::from_millis(500)
+        {
             return;
         }
         self.last_seat_check = now;
@@ -1675,6 +1846,22 @@ impl Drop for DaemonEngine {
             self.present_black_frame();
         }
         let _ = std::fs::remove_file(&self.config.socket_path);
+    }
+}
+
+fn drain_wake_fd(fd: RawFd) {
+    let mut buf = [0u64; 8];
+    loop {
+        let n = unsafe {
+            libc::read(
+                fd,
+                buf.as_mut_ptr().cast::<libc::c_void>(),
+                std::mem::size_of_val(&buf),
+            )
+        };
+        if n <= 0 {
+            break;
+        }
     }
 }
 

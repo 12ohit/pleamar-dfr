@@ -10,6 +10,7 @@ description = "User-session Pleamar Touch Bar daemon and desktop integrations"
 pleamar-dfr-hal = { workspace = true }
 pleamar-dfr-ipc = { workspace = true }
 pleamar-dfr-render = { workspace = true }
+libc = "0.2"
 
 [package.metadata.deb]
 name = "pleamar-dfr"

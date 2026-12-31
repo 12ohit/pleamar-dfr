@@ -422,6 +422,52 @@ impl OledPowerManager {
         self.state
     }
 
+    /// Returns how long until the OLED idle state machine next needs a [`Self::tick`]
+    /// (e.g. start of dimming, ~60 Hz fade step while dimming, or blank deadline),
+    /// or `None` when already blanked or no timers are active.
+    #[must_use]
+    pub fn next_tick_in(&self, now: Instant) -> Option<Duration> {
+        let idle = now.saturating_duration_since(self.last_activity);
+        if !self.config.blank_after.is_zero() && idle >= self.config.blank_after {
+            return (self.state != OledPowerState::Blanked).then_some(Duration::ZERO);
+        }
+
+        if !self.config.dim_after.is_zero() {
+            if idle < self.config.dim_after {
+                let until_dim = self.config.dim_after - idle;
+                return Some(if !self.config.blank_after.is_zero() {
+                    until_dim.min(self.config.blank_after - idle)
+                } else {
+                    until_dim
+                });
+            }
+            if !self.config.fade_duration.is_zero() {
+                let fade_end = self.config.dim_after + self.config.fade_duration;
+                if idle < fade_end {
+                    let step = Duration::from_millis(16);
+                    let until_fade_end = fade_end - idle;
+                    let until_next = step.min(until_fade_end);
+                    return Some(if !self.config.blank_after.is_zero() {
+                        until_next.min(self.config.blank_after - idle)
+                    } else {
+                        until_next
+                    });
+                }
+            }
+            if self.state != OledPowerState::Dimmed {
+                return Some(Duration::ZERO);
+            }
+        }
+
+        if !self.config.blank_after.is_zero() {
+            return Some(self.config.blank_after - idle);
+        }
+        if self.config.dim_after.is_zero() && self.state != OledPowerState::Active {
+            return Some(Duration::ZERO);
+        }
+        None
+    }
+
     /// Updates target active brightness (e.g. from user brightness slider).
     pub fn set_active_brightness(
         &mut self,

@@ -548,6 +548,10 @@ impl TouchInputBackend for EvdevTouchBackend {
         self.is_active()
     }
 
+    fn event_fd(&self) -> Option<RawFd> {
+        self.active.as_ref().map(|a| a.fd.as_raw_fd())
+    }
+
     fn release_device(&mut self) -> pleamar_dfr_hal::Result<()> {
         self.release_device();
         Ok(())

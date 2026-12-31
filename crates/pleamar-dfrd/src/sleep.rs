@@ -2,7 +2,7 @@
 //! `delay` sleep inhibitor management, and `LidClosed` monitoring (with ACPI `/proc/acpi/button/lid` fallback).
 
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 const INHIBIT_ACK_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -53,10 +53,19 @@ pub fn read_acpi_lid_closed_in(lid_root: &Path) -> Option<bool> {
 /// Gracefully degrades when system D-Bus or `systemd-logind` is unavailable (e.g. `--simulator`).
 #[must_use]
 pub fn spawn_system_power_listener() -> mpsc::Receiver<SystemPowerEvent> {
+    spawn_system_power_listener_with_wake(None)
+}
+
+/// Same as [`spawn_system_power_listener`], invoking `wake` whenever an event
+/// is queued so an event-driven `poll(2)` loop wakes up immediately.
+#[must_use]
+pub fn spawn_system_power_listener_with_wake(
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> mpsc::Receiver<SystemPowerEvent> {
     let (tx, rx) = mpsc::channel();
     let _ = std::thread::Builder::new()
         .name("dfrd-logind-sleep".into())
-        .spawn(move || run_logind_sleep_loop(tx));
+        .spawn(move || run_logind_sleep_loop(tx, wake));
     rx
 }
 
@@ -80,7 +89,16 @@ pub fn spawn_prepare_for_sleep_listener() -> mpsc::Receiver<bool> {
     rx
 }
 
-fn run_logind_sleep_loop(tx: mpsc::Sender<SystemPowerEvent>) {
+fn notify_wake(wake: &Option<Arc<dyn Fn() + Send + Sync>>) {
+    if let Some(cb) = wake {
+        cb();
+    }
+}
+
+fn run_logind_sleep_loop(
+    tx: mpsc::Sender<SystemPowerEvent>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+) {
     let conn = match zbus::blocking::Connection::system() {
         Ok(c) => c,
         Err(err) => {
@@ -107,14 +125,16 @@ fn run_logind_sleep_loop(tx: mpsc::Sender<SystemPowerEvent>) {
 
     if let Ok(closed) = proxy.get_property::<bool>("LidClosed") {
         let _ = tx.send(SystemPowerEvent::LidClosed(closed));
+        notify_wake(&wake);
     }
 
     // Spawn a companion thread watching `PropertiesChanged` for `LidClosed` updates.
     let lid_conn = conn.clone();
     let lid_tx = tx.clone();
+    let lid_wake = wake.clone();
     let _ = std::thread::Builder::new()
         .name("dfrd-logind-lid".into())
-        .spawn(move || run_logind_lid_loop(lid_conn, lid_tx));
+        .spawn(move || run_logind_lid_loop(lid_conn, lid_tx, lid_wake));
 
     let signals = match proxy.receive_signal("PrepareForSleep") {
         Ok(s) => s,
@@ -145,6 +165,7 @@ fn run_logind_sleep_loop(tx: mpsc::Sender<SystemPowerEvent>) {
             {
                 break;
             }
+            notify_wake(&wake);
             if inhibit_fd.is_some() {
                 let _ = ack_rx.recv_timeout(INHIBIT_ACK_TIMEOUT);
                 // Release the delay inhibitor so systemd-logind proceeds with suspend.
@@ -166,11 +187,16 @@ fn run_logind_sleep_loop(tx: mpsc::Sender<SystemPowerEvent>) {
             {
                 break;
             }
+            notify_wake(&wake);
         }
     }
 }
 
-fn run_logind_lid_loop(conn: zbus::blocking::Connection, tx: mpsc::Sender<SystemPowerEvent>) {
+fn run_logind_lid_loop(
+    conn: zbus::blocking::Connection,
+    tx: mpsc::Sender<SystemPowerEvent>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+) {
     let Ok(props) = zbus::blocking::fdo::PropertiesProxy::builder(&conn)
         .destination("org.freedesktop.login1")
         .and_then(|b| b.path("/org/freedesktop/login1"))
@@ -190,9 +216,11 @@ fn run_logind_lid_loop(conn: zbus::blocking::Connection, tx: mpsc::Sender<System
         }
         if let Some(val) = args.changed_properties.get("LidClosed")
             && let Ok(closed) = bool::try_from(val)
-            && tx.send(SystemPowerEvent::LidClosed(closed)).is_err()
         {
-            break;
+            if tx.send(SystemPowerEvent::LidClosed(closed)).is_err() {
+                break;
+            }
+            notify_wake(&wake);
         }
     }
 }

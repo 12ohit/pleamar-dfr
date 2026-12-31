@@ -110,6 +110,16 @@ impl PixelShiftManager {
         (next != prev).then_some(next)
     }
 
+    /// Returns how long until the next scheduled 1-pixel shift, or `None` when disabled.
+    #[must_use]
+    pub fn next_step_in(&self, now: Instant) -> Option<Duration> {
+        if !self.config.enabled || self.schedule.len() <= 1 || self.config.step_interval.is_zero() {
+            return None;
+        }
+        let elapsed = now.saturating_duration_since(self.last_step);
+        Some(self.config.step_interval.saturating_sub(elapsed))
+    }
+
     /// Applies the inverse shift `(-dx, -dy)` to logical touch coordinates `(x, y)`
     /// so touch hit-testing aligns with the shifted image.
     #[must_use]

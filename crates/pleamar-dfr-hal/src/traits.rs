@@ -120,6 +120,12 @@ pub trait TouchInputBackend: Send {
     /// Appends all currently available touch events into `out` and returns how many were pushed.
     fn poll_events(&mut self, out: &mut Vec<TouchEvent>) -> Result<usize>;
 
+    /// Optional raw Unix file descriptor that becomes readable when touch events arrive.
+    #[cfg(unix)]
+    fn event_fd(&self) -> Option<std::os::unix::io::RawFd> {
+        None
+    }
+
     /// Returns `true` when the touch input backend currently holds an active device handle.
     fn is_active(&self) -> bool {
         true

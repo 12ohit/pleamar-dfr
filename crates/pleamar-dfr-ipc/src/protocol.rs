@@ -5,7 +5,7 @@ use pleamar_dfr_hal::{
     DisplayGeometry, KeyAction, KeyCode, Orientation, PixelFormat, TouchEvent, TouchPhase,
     TouchbarVariant, UserConfig,
 };
-use std::io::{Read, Write};
+use std::io::{IoSlice, Read, Write};
 
 /// Current wire protocol version.
 pub const PROTOCOL_VERSION: u16 = 3;
@@ -74,10 +74,61 @@ pub enum DaemonMessage {
 }
 
 impl ClientMessage {
+    /// Encodes and writes a `SubmitFrame` directly from a borrowed pixel slice
+    /// without intermediate buffer allocations or copies.
+    pub fn write_frame_to(
+        writer: &mut impl Write,
+        width: u32,
+        height: u32,
+        format: PixelFormat,
+        dirty_rect: Option<[u32; 4]>,
+        pixels: &[u8],
+    ) -> Result<()> {
+        if pixels.len() > MAX_PAYLOAD_BYTES {
+            return Err(IpcError::Protocol(
+                "outbound frame exceeds MAX_PAYLOAD_BYTES".into(),
+            ));
+        }
+        let mut hdr = [0u8; 35];
+        let meta_len = match dirty_rect {
+            Some(_) => 30usize,
+            None => 14usize,
+        };
+        let total = 1usize + meta_len + pixels.len();
+        if total > MAX_PAYLOAD_BYTES + 1 {
+            return Err(IpcError::Protocol(
+                "outbound frame exceeds MAX_PAYLOAD_BYTES".into(),
+            ));
+        }
+        hdr[0..4].copy_from_slice(&(total as u32).to_le_bytes());
+        hdr[4] = TAG_CLIENT_FRAME;
+        hdr[5..9].copy_from_slice(&width.to_le_bytes());
+        hdr[9..13].copy_from_slice(&height.to_le_bytes());
+        hdr[13] = encode_pixel_format(format);
+        let mut pos = 14;
+        match dirty_rect {
+            Some(r) => {
+                hdr[pos] = 1;
+                pos += 1;
+                for v in r {
+                    hdr[pos..pos + 4].copy_from_slice(&v.to_le_bytes());
+                    pos += 4;
+                }
+            }
+            None => {
+                hdr[pos] = 0;
+                pos += 1;
+            }
+        }
+        hdr[pos..pos + 4].copy_from_slice(&(pixels.len() as u32).to_le_bytes());
+        pos += 4;
+        write_vectored_all(writer, &hdr[..pos], pixels)
+    }
+
     /// Encodes and writes a framed [`ClientMessage`] to `writer`.
     pub fn write_to(&self, writer: &mut impl Write) -> Result<()> {
-        let mut buf = Vec::new();
-        let tag = match self {
+        let mut stack = [0u8; 64];
+        let (tag, len) = match self {
             Self::SubmitFrame {
                 width,
                 height,
@@ -85,50 +136,32 @@ impl ClientMessage {
                 dirty_rect,
                 pixels,
             } => {
-                buf.extend_from_slice(&width.to_le_bytes());
-                buf.extend_from_slice(&height.to_le_bytes());
-                buf.push(encode_pixel_format(*format));
-                match dirty_rect {
-                    Some(r) => {
-                        buf.push(1);
-                        for v in r {
-                            buf.extend_from_slice(&v.to_le_bytes());
-                        }
-                    }
-                    None => buf.push(0),
-                }
-                if pixels.len() > MAX_PAYLOAD_BYTES {
-                    return Err(IpcError::Protocol(
-                        "outbound frame exceeds MAX_PAYLOAD_BYTES".into(),
-                    ));
-                }
-                buf.extend_from_slice(&(pixels.len() as u32).to_le_bytes());
-                buf.extend_from_slice(pixels);
-                TAG_CLIENT_FRAME
+                return Self::write_frame_to(writer, *width, *height, *format, *dirty_rect, pixels);
             }
             Self::EmitKey { key, action } => {
                 let (ktag, kval) = encode_key_code(*key);
-                buf.push(ktag);
-                buf.extend_from_slice(&kval.to_le_bytes());
-                buf.push(encode_key_action(*action));
-                TAG_CLIENT_KEY
+                stack[0] = ktag;
+                stack[1..3].copy_from_slice(&kval.to_le_bytes());
+                stack[3] = encode_key_action(*action);
+                (TAG_CLIENT_KEY, 4)
             }
             Self::SetBrightness(level) => {
-                buf.extend_from_slice(&level.to_le_bytes());
-                TAG_CLIENT_BRIGHTNESS
+                stack[0..4].copy_from_slice(&level.to_le_bytes());
+                (TAG_CLIENT_BRIGHTNESS, 4)
             }
             Self::SetBlanked(blanked) => {
-                buf.push(u8::from(*blanked));
-                TAG_CLIENT_BLANKED
+                stack[0] = u8::from(*blanked);
+                (TAG_CLIENT_BLANKED, 1)
             }
             Self::ApplyConfig(cfg) => {
+                let mut buf = Vec::with_capacity(48);
                 encode_user_config(cfg, &mut buf);
-                TAG_CLIENT_APPLY_CONFIG
+                return write_raw_frame(writer, TAG_CLIENT_APPLY_CONFIG, &buf);
             }
-            Self::Ping => TAG_CLIENT_PING,
-            Self::RequestSnapshot => TAG_CLIENT_SNAPSHOT,
+            Self::Ping => (TAG_CLIENT_PING, 0),
+            Self::RequestSnapshot => (TAG_CLIENT_SNAPSHOT, 0),
         };
-        write_raw_frame(writer, tag, &buf)
+        write_raw_frame(writer, tag, &stack[..len])
     }
 
     /// Reads and decodes a [`ClientMessage`] from a blocking `reader`.
@@ -218,8 +251,8 @@ impl ClientMessage {
 impl DaemonMessage {
     /// Encodes and writes a framed [`DaemonMessage`] to `writer`.
     pub fn write_to(&self, writer: &mut impl Write) -> Result<()> {
-        let mut buf = Vec::new();
-        let tag = match self {
+        let mut stack = [0u8; 32];
+        let (tag, len) = match self {
             Self::Hello {
                 version,
                 geometry,
@@ -227,39 +260,39 @@ impl DaemonMessage {
                 blanked,
                 variant,
             } => {
-                buf.extend_from_slice(&version.to_le_bytes());
-                buf.extend_from_slice(&geometry.logical_width.to_le_bytes());
-                buf.extend_from_slice(&geometry.logical_height.to_le_bytes());
-                buf.push(encode_orientation(geometry.native_orientation));
-                buf.push(encode_pixel_format(geometry.pixel_format));
-                buf.extend_from_slice(&brightness.to_le_bytes());
-                buf.push(u8::from(*blanked));
-                buf.push(encode_variant(*variant));
-                TAG_DAEMON_HELLO
+                stack[0..2].copy_from_slice(&version.to_le_bytes());
+                stack[2..6].copy_from_slice(&geometry.logical_width.to_le_bytes());
+                stack[6..10].copy_from_slice(&geometry.logical_height.to_le_bytes());
+                stack[10] = encode_orientation(geometry.native_orientation);
+                stack[11] = encode_pixel_format(geometry.pixel_format);
+                stack[12..16].copy_from_slice(&brightness.to_le_bytes());
+                stack[16] = u8::from(*blanked);
+                stack[17] = encode_variant(*variant);
+                (TAG_DAEMON_HELLO, 18)
             }
             Self::Touch(ev) => {
-                buf.extend_from_slice(&ev.slot.to_le_bytes());
-                buf.push(encode_touch_phase(ev.phase));
-                buf.extend_from_slice(&ev.x.to_le_bytes());
-                buf.extend_from_slice(&ev.y.to_le_bytes());
-                buf.extend_from_slice(&ev.norm_x.to_le_bytes());
-                buf.extend_from_slice(&ev.norm_y.to_le_bytes());
-                buf.extend_from_slice(&ev.timestamp_ms.to_le_bytes());
-                TAG_DAEMON_TOUCH
+                stack[0..4].copy_from_slice(&ev.slot.to_le_bytes());
+                stack[4] = encode_touch_phase(ev.phase);
+                stack[5..9].copy_from_slice(&ev.x.to_le_bytes());
+                stack[9..13].copy_from_slice(&ev.y.to_le_bytes());
+                stack[13..17].copy_from_slice(&ev.norm_x.to_le_bytes());
+                stack[17..21].copy_from_slice(&ev.norm_y.to_le_bytes());
+                stack[21..29].copy_from_slice(&ev.timestamp_ms.to_le_bytes());
+                (TAG_DAEMON_TOUCH, 29)
             }
             Self::PowerState {
                 brightness,
                 blanked,
             } => {
-                buf.extend_from_slice(&brightness.to_le_bytes());
-                buf.push(u8::from(*blanked));
-                TAG_DAEMON_POWER
+                stack[0..4].copy_from_slice(&brightness.to_le_bytes());
+                stack[4] = u8::from(*blanked);
+                (TAG_DAEMON_POWER, 5)
             }
             Self::FnState(held) => {
-                buf.push(u8::from(*held));
-                TAG_DAEMON_FN
+                stack[0] = u8::from(*held);
+                (TAG_DAEMON_FN, 1)
             }
-            Self::Pong => TAG_DAEMON_PONG,
+            Self::Pong => (TAG_DAEMON_PONG, 0),
             Self::Snapshot {
                 width,
                 height,
@@ -270,14 +303,23 @@ impl DaemonMessage {
                         "outbound snapshot exceeds MAX_PAYLOAD_BYTES".into(),
                     ));
                 }
-                buf.extend_from_slice(&width.to_le_bytes());
-                buf.extend_from_slice(&height.to_le_bytes());
-                buf.extend_from_slice(&(pixels.len() as u32).to_le_bytes());
-                buf.extend_from_slice(pixels);
-                TAG_DAEMON_SNAPSHOT
+                let total = 1usize
+                    .checked_add(12)
+                    .and_then(|n| n.checked_add(pixels.len()))
+                    .filter(|&len| len <= MAX_PAYLOAD_BYTES + 1)
+                    .ok_or_else(|| {
+                        IpcError::Protocol("outbound frame exceeds MAX_PAYLOAD_BYTES".into())
+                    })?;
+                let mut hdr = [0u8; 17];
+                hdr[0..4].copy_from_slice(&(total as u32).to_le_bytes());
+                hdr[4] = TAG_DAEMON_SNAPSHOT;
+                hdr[5..9].copy_from_slice(&width.to_le_bytes());
+                hdr[9..13].copy_from_slice(&height.to_le_bytes());
+                hdr[13..17].copy_from_slice(&(pixels.len() as u32).to_le_bytes());
+                return write_vectored_all(writer, &hdr, pixels);
             }
         };
-        write_raw_frame(writer, tag, &buf)
+        write_raw_frame(writer, tag, &stack[..len])
     }
 
     /// Reads and decodes a [`DaemonMessage`] from `reader`.
@@ -374,9 +416,38 @@ fn write_raw_frame(writer: &mut impl Write, tag: u8, payload: &[u8]) -> Result<(
         .checked_add(payload.len())
         .filter(|&len| len <= MAX_PAYLOAD_BYTES + 1)
         .ok_or_else(|| IpcError::Protocol("outbound frame exceeds MAX_PAYLOAD_BYTES".into()))?;
-    writer.write_all(&(total as u32).to_le_bytes())?;
-    writer.write_all(&[tag])?;
-    writer.write_all(payload)?;
+    let mut hdr = [0u8; 5];
+    hdr[0..4].copy_from_slice(&(total as u32).to_le_bytes());
+    hdr[4] = tag;
+    write_vectored_all(writer, &hdr, payload)
+}
+
+fn write_vectored_all(writer: &mut impl Write, mut head: &[u8], mut tail: &[u8]) -> Result<()> {
+    while !head.is_empty() || !tail.is_empty() {
+        let written = if head.is_empty() {
+            writer.write(tail)
+        } else if tail.is_empty() {
+            writer.write(head)
+        } else {
+            writer.write_vectored(&[IoSlice::new(head), IoSlice::new(tail)])
+        };
+        match written {
+            Ok(0) => {
+                return Err(IpcError::Disconnected);
+            }
+            Ok(n) => {
+                if n < head.len() {
+                    head = &head[n..];
+                } else {
+                    let tail_n = n - head.len();
+                    head = &[];
+                    tail = &tail[tail_n..];
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
     writer.flush()?;
     Ok(())
 }

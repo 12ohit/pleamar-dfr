@@ -523,4 +523,21 @@ fn y_only_pixel_shift_schedule_and_nan_touch_guards() {
 
     let (cx, cy) = mgr.compensate_touch(f32::NAN, f32::NAN, 2170, 60);
     assert!(cx.is_finite() && cy.is_finite());
+
+    assert_eq!(
+        mgr.next_step_in(t0 + Duration::from_secs(15)),
+        Some(Duration::from_secs(45))
+    );
+    assert_eq!(
+        mgr.next_step_in(t0 + Duration::from_secs(75)),
+        Some(Duration::ZERO)
+    );
+    let disabled = PixelShiftManager::new(
+        PixelShiftConfig {
+            enabled: false,
+            ..Default::default()
+        },
+        t0,
+    );
+    assert_eq!(disabled.next_step_in(t0), None);
 }
